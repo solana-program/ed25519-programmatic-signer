@@ -8,10 +8,9 @@ on:
 env:
   IDL_PACKAGES: "['workspace']"
   JS_PACKAGES: "['clients-js']"
-  RUST_PACKAGES: "['clients-cli', 'core', 'core-tests-mock', 'ed25519-interface', 'ed25519-program', 'executor-client', 'executor-interface', 'executor-program', 'nonce-client', 'nonce-interface', 'nonce-program', 'signer-client', 'signer-interface', 'signer-program']"
-  SBPF_PROGRAM_PACKAGES: "['core-tests-mock', 'ed25519-program', 'executor-program', 'nonce-program', 'signer-program']"
-  NO_STD_CORE_PACKAGES: "['nonce-interface', 'nonce-program']"
-  NO_STD_ALLOC_PACKAGES: "['core', 'ed25519-interface', 'ed25519-program', 'executor-client', 'executor-interface', 'executor-program', 'nonce-client', 'signer-client', 'signer-interface', 'signer-program']"
+  RUST_PACKAGES: "['clients-cli', 'core', 'core-tests-mock', 'ed25519-interface', 'ed25519-program']"
+  SBPF_PROGRAM_PACKAGES: "['core-tests-mock', 'ed25519-program']"
+  NO_STD_ALLOC_PACKAGES: "['core', 'ed25519-interface', 'ed25519-program']"
 
 jobs:
   set_env:
@@ -24,7 +23,6 @@ jobs:
       RUST_PACKAGES: ${{ steps.compute.outputs.RUST_PACKAGES }}
       RUST_TOOLCHAIN_NIGHTLY: ${{ steps.compute.outputs.RUST_TOOLCHAIN_NIGHTLY }}
       SOLANA_CLI_VERSION: ${{ steps.compute.outputs.SOLANA_CLI_VERSION }}
-      NO_STD_CORE_PACKAGES: ${{ steps.compute.outputs.NO_STD_CORE_PACKAGES }}
       NO_STD_ALLOC_PACKAGES: ${{ steps.compute.outputs.NO_STD_ALLOC_PACKAGES }}
     steps:
       - name: Git Checkout
@@ -39,7 +37,6 @@ jobs:
             echo "RUST_PACKAGES=$RUST_PACKAGES"
             echo "RUST_TOOLCHAIN_NIGHTLY=$(make rust-toolchain-nightly)"
             echo "SOLANA_CLI_VERSION=$(make solana-cli-version)"
-            echo "NO_STD_CORE_PACKAGES=$NO_STD_CORE_PACKAGES"
             echo "NO_STD_ALLOC_PACKAGES=$NO_STD_ALLOC_PACKAGES"
             echo "IDL_PACKAGES=$IDL_PACKAGES"
             echo "JS_PACKAGES=$JS_PACKAGES"
@@ -58,5 +55,4 @@ jobs:
       clippy-toolchain: ${{ needs.set_env.outputs.RUST_TOOLCHAIN_NIGHTLY }}
       solana-cli-version: ${{ needs.set_env.outputs.SOLANA_CLI_VERSION }}
       no-std-toolchain: ${{ needs.set_env.outputs.RUST_TOOLCHAIN_NIGHTLY }}
-      no-std-core-packages: ${{ needs.set_env.outputs.NO_STD_CORE_PACKAGES }}
       no-std-alloc-packages: ${{ needs.set_env.outputs.NO_STD_ALLOC_PACKAGES }}
