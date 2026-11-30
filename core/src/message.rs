@@ -83,7 +83,7 @@ pub fn execution_message(
 ) -> Result<v1::Message, ExecutionMessageError> {
     // `Execute` requires `ConsumeNonce` at index 0 so the signed message binds the program ID,
     // nonce account, and nonce authority
-    let consume_ix = consume_nonce(program_id, nonce_account, nonce_authority);
+    let consume_ix = consume_nonce(program_id, nonce_authority, nonce_account);
     let mut accounts = collect_accounts(&consume_ix, instructions, additional_signers);
 
     // Enforce the address limit early so all header counts fit in `u8`.

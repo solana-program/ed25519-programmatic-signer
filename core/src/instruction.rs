@@ -245,18 +245,18 @@ pub enum Instruction<Sig> {
     /// directly onchain always returns [`ConsumeNonceNotCallable`](crate::error::Error::ConsumeNonceNotCallable).
     ///
     /// Accounts:
-    /// - `[writable]` Nonce account
     /// - `[signer]` Nonce authority
+    /// - `[writable]` Nonce account
     #[cfg_attr(
         feature = "codama",
         codama(display(intent = "Consume nonce (marker instruction for signed messages)")),
-        codama(account(name = "nonce_account", writable, docs = "Nonce account to consume")),
         codama(account(
             name = "authority",
             signer,
             docs = "Authority stored in the nonce account",
             display(label = "Nonce authority")
-        ))
+        )),
+        codama(account(name = "nonce_account", writable, docs = "Nonce account to consume"))
     )]
     ConsumeNonce,
 }
@@ -341,15 +341,15 @@ pub fn close_nonce(
 #[cfg(feature = "client")]
 pub fn consume_nonce(
     program_id: &Address,
+    authority: &Address,
     nonce_account: &Address,
-    nonce_authority: &Address,
 ) -> SolanaInstruction {
     SolanaInstruction::new_with_wincode(
         *program_id,
         &Instruction::<()>::ConsumeNonce,
         vec![
+            AccountMeta::new_readonly(*authority, true),
             AccountMeta::new(*nonce_account, false),
-            AccountMeta::new_readonly(*nonce_authority, true),
         ],
     )
 }
@@ -373,11 +373,11 @@ pub fn execute<Sig>(
 where
     Sig: SchemaWrite<DefaultConfig, Src = Sig>,
 {
-    // `instructions[0]` is `ConsumeNonce`, whose first account is the nonce account
+    // `instructions[0]` is `ConsumeNonce`, whose second account is the nonce account
     let nonce_account = message
         .instructions
         .first()
-        .and_then(|ix| ix.accounts.first())
+        .and_then(|ix| ix.accounts.get(1))
         .map(|&idx| usize::from(idx));
     let payload_ixs = message.instructions.get(1..).unwrap_or_default();
 

@@ -52,15 +52,15 @@ fn builds_transfer_message_with_pda_at_index_zero_and_cold_key_readonly() {
     assert_eq!(compiled_consume.accounts.len(), 2);
     assert_eq!(
         message.account_keys[usize::from(compiled_consume.accounts[0])],
-        nonce_account
-    );
-    assert_eq!(
-        message.account_keys[usize::from(compiled_consume.accounts[1])],
         pda
     );
     assert_eq!(
+        message.account_keys[usize::from(compiled_consume.accounts[1])],
+        nonce_account
+    );
+    assert_eq!(
         compiled_consume.data,
-        consume_nonce(&program_id, &nonce_account, &pda).data
+        consume_nonce(&program_id, &pda, &nonce_account).data
     );
 }
 

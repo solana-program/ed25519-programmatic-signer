@@ -16,13 +16,13 @@ fn consume_nonce_is_not_callable_directly() {
     let mollusk = init_mollusk();
     let authority = Address::new_unique();
     let (nonce_address, nonce_account) = NonceAccountBuilder::new().build();
-    let ix = consume_nonce(&MOCK_PROGRAM_ID, &nonce_address, &authority);
+    let ix = consume_nonce(&MOCK_PROGRAM_ID, &authority, &nonce_address);
 
     mollusk.process_and_validate_instruction(
         &ix,
         &[
-            (nonce_address, nonce_account),
             (authority, Account::default()),
+            (nonce_address, nonce_account),
         ],
         &[Check::err(Error::ConsumeNonceNotCallable.into())],
     );
