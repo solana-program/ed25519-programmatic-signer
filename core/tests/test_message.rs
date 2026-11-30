@@ -6,7 +6,7 @@ use {
     solana_system_interface::instruction::transfer,
     spl_programmatic_signer_core::{
         instruction::{AuthoritySignature, Instruction as CoreInstruction, consume_nonce, execute},
-        message::{ExecutionMessageError, execution_message},
+        message::{ExecutionMessageError, cancellation_message, execution_message},
         pda::ProgrammaticSigner,
     },
     std::collections::BTreeSet,
@@ -590,5 +590,88 @@ fn execute_builds_instruction_from_message_and_sets_relay_signers() {
             expected_nonce,
             instructions: message.instructions,
         }
+    );
+}
+
+#[test]
+fn cancellation_message_includes_readonly_salt_and_changes_serialized_bytes() {
+    let program_id = Address::new_unique();
+    let authority = Address::new_unique();
+    let pda = ProgrammaticSigner::derive_address(&program_id, &authority);
+    let nonce_account = Address::new_unique();
+    let expected_nonce = Hash::new_from_array([9; 32]);
+    let salt_a = Hash::new_from_array([1; 32]);
+    let salt_b = Hash::new_from_array([2; 32]);
+    let salt_a_address = Address::new_from_array(salt_a.to_bytes());
+
+    let msg_a = cancellation_message(
+        &program_id,
+        &nonce_account,
+        &pda,
+        expected_nonce,
+        salt_a,
+        &[authority],
+    )
+    .unwrap();
+    let msg_b = cancellation_message(
+        &program_id,
+        &nonce_account,
+        &pda,
+        expected_nonce,
+        salt_b,
+        &[authority],
+    )
+    .unwrap();
+
+    // Only ConsumeNonce is present, and `salt` sits in the read-only unsigned region
+    assert_eq!(msg_a.instructions.len(), 1);
+    assert_eq!(msg_a.lifetime_specifier, expected_nonce);
+    assert_eq!(msg_a.header.num_required_signatures, 2);
+    assert_eq!(msg_a.header.num_readonly_signed_accounts, 1);
+    assert_eq!(msg_a.header.num_readonly_unsigned_accounts, 2);
+    assert_eq!(
+        msg_a.account_keys,
+        vec![pda, authority, nonce_account, program_id, salt_a_address]
+    );
+
+    let salt_index = msg_a
+        .account_keys
+        .iter()
+        .position(|k| *k == salt_a_address)
+        .unwrap();
+    assert!(!msg_a.is_signer(salt_index));
+    assert!(!msg_a.is_maybe_writable_with_reserved_addresses(salt_index, None::<&BTreeSet<_>>));
+
+    // Different salts yield different signed bytes (and thus different derived next nonces)
+    assert_ne!(msg_a.serialize(), msg_b.serialize());
+
+    // Also works for an EOA nonce authority with no `additional_signers`, and rejects a
+    // colliding salt loudly instead of silently dropping it
+    let eoa_msg = cancellation_message(
+        &program_id,
+        &nonce_account,
+        &authority,
+        expected_nonce,
+        salt_a,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        eoa_msg.account_keys,
+        vec![authority, nonce_account, program_id, salt_a_address]
+    );
+
+    assert_eq!(
+        cancellation_message(
+            &program_id,
+            &nonce_account,
+            &authority,
+            expected_nonce,
+            Hash::new_from_array(nonce_account.to_bytes()),
+            &[],
+        ),
+        Err(ExecutionMessageError::Invalid(
+            MessageError::DuplicateAddresses
+        )),
     );
 }

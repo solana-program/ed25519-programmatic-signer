@@ -184,7 +184,8 @@ pub enum Instruction<Sig> {
     /// Message format: `instructions[0]` must be [`ConsumeNonce`](Self::ConsumeNonce) targeting
     /// this program with the nonce account and its authority. Because `expected_nonce` is just a
     /// 32-byte hash, this binds the program ID, nonce account, and nonce authority into the signed
-    /// bytes. Omit payload instructions to advance the nonce and cancel pending messages.
+    /// bytes. To cancel pending messages, advance the nonce with a random salt (see
+    /// `message::cancellation_message`) so the next nonce cannot be predicted.
     ///
     /// Accounts:
     /// - Every account in `v1::Message::account_keys`, in header order.

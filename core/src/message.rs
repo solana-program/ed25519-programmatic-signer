@@ -152,6 +152,41 @@ pub fn execution_message(
     Ok(message)
 }
 
+/// Builds an unpredictable `v1::Message` that advances the nonce without invoking payload
+/// instructions, canceling pending messages signed against `expected_nonce`.
+///
+/// Places `salt` in `account_keys` as a read-only unsigned account so the serialized message hash
+/// and resulting next nonce cannot be predicted ahead of time. Pass 32 random bytes for `salt`.
+pub fn cancellation_message(
+    program_id: &Address,
+    nonce_account: &Address,
+    nonce_authority: &Address,
+    expected_nonce: Hash,
+    salt: Hash,
+    additional_signers: &[Address],
+) -> Result<v1::Message, ExecutionMessageError> {
+    let mut message = execution_message(
+        program_id,
+        nonce_account,
+        nonce_authority,
+        expected_nonce,
+        &[],
+        additional_signers,
+    )?;
+    // Read-only unsigned accounts are the last header group, so appending does not shift
+    // compiled instruction indices
+    message
+        .account_keys
+        .push(Address::new_from_array(salt.to_bytes()));
+    message.header.num_readonly_unsigned_accounts = message
+        .header
+        .num_readonly_unsigned_accounts
+        .checked_add(1)
+        .ok_or(MessageError::TooManyAddresses)?;
+    message.validate()?;
+    Ok(message)
+}
+
 /// Account entry and merged flags used to build and sort `v1::Message::account_keys`.
 struct MessageAccount {
     key: Address,
