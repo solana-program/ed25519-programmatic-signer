@@ -22,7 +22,7 @@ use {
     solana_stake_interface::state::{Meta, StakeStateV2},
     spl_associated_token_account_interface::address::get_associated_token_address_with_program_id,
     spl_token_2022_interface::{
-        extension::AccountType,
+        extension::{AccountType, StateWithExtensions},
         state::{Account as TokenAccount, Mint},
     },
     std::{
@@ -50,11 +50,17 @@ const PROGRAM_DATA_ADDRESS_OFFSET: usize = 4;
 // initialized flag, then the freeze authority after its u32 option tag.
 const MINT_AUTHORITY_OFFSET: usize = 4;
 const FREEZE_AUTHORITY_OFFSET: usize = 50;
+// Token account layout: the mint, owner and amount, then the delegate after its u32 option tag,
+// the state, the native reserve after its u32 option tag and the delegated amount, then the close
+// authority after its u32 option tag.
+const CLOSE_AUTHORITY_OPTION_OFFSET: usize = 129;
+const CLOSE_AUTHORITY_OFFSET: usize = 133;
 
 #[derive(Debug, Args)]
 pub(crate) struct ScanCommand {
     /// Address to list migratable accounts and balances for: the authority of stake accounts, vote
-    /// accounts, programs and mints, and the owner of token accounts and SOL.
+    /// accounts, programs and mints, the owner of token accounts and SOL, and the close authority
+    /// of token accounts.
     owner: Address,
 
     /// Signing pubkey of the new authority, filled into the suggested migrate commands. Pass the
@@ -96,12 +102,13 @@ pub(super) async fn run(
 
     // Each category is scanned and reported on its own, some RPC nodes may be limited
     // for some categories
-    let ((stake, stake_custodian), vote, program, mint, token, sol) = tokio::join!(
+    let ((stake, stake_custodian), vote, program, mint, token, token_close_authority, sol) = tokio::join!(
         scan_stake(client, owner, &new_authority_args),
         scan_vote(client, owner, &new_authority_args),
         scan_program(client, owner, &new_authority_args),
         scan_mint(client, owner, &new_authority_args),
         scan_token(client, owner, &new_authority_args),
+        scan_token_close_authority(client, owner, &new_authority_args),
         scan_sol(client, owner, &new_authority_args),
     );
     output.render(&ScanOutput {
@@ -112,6 +119,7 @@ pub(super) async fn run(
         program: program.map_err(error_string),
         mint: mint.map_err(error_string),
         token: token.map_err(error_string),
+        token_close_authority: token_close_authority.map_err(error_string),
         sol: sol.map_err(error_string),
     })
 }
@@ -483,6 +491,66 @@ async fn scan_token(
     Ok(items)
 }
 
+/// Token accounts that another address owns, where `owner` is the close authority. The owner's
+/// own token accounts are listed by `scan_token`, whose commands move the close authority with the
+/// owner. Close authorities aren't indexed by RPC nodes, so many won't allow this scan.
+async fn scan_token_close_authority(
+    client: &Client,
+    owner: &Address,
+    new_authority_args: &[&str],
+) -> Result<Vec<TokenCloseAuthorityScanItem>> {
+    let accounts_with_close_authority = |token_program: Address| async move {
+        let matches = client
+            .program_accounts(
+                &token_program,
+                // No layout filter, so each token program is scanned once for accounts with and
+                // without extensions. Other account types are skipped when unpacking.
+                vec![
+                    // Revoking the close authority leaves its old address in place.
+                    memcmp(CLOSE_AUTHORITY_OPTION_OFFSET, &[1, 0, 0, 0]),
+                    memcmp(CLOSE_AUTHORITY_OFFSET, owner.as_ref()),
+                ],
+                None,
+            )
+            .await?;
+        anyhow::Ok(
+            matches
+                .into_iter()
+                .map(move |(address, account)| (token_program, address, account)),
+        )
+    };
+    let (token, token_2022) = tokio::try_join!(
+        accounts_with_close_authority(spl_token_2022_interface::inline_spl_token::id()),
+        accounts_with_close_authority(spl_token_2022_interface::id()),
+    )?;
+
+    let mut items = vec![];
+    for (token_program, address, account) in token.chain(token_2022) {
+        // Rejects mints and multisigs, which could match the filters by chance.
+        let Ok(state) = StateWithExtensions::<TokenAccount>::unpack(&account.data) else {
+            continue;
+        };
+        if state.base.owner == *owner {
+            continue;
+        }
+        let address = address.to_string();
+        let mut args = vec!["token-account", &address];
+        args.extend(new_authority_args);
+        args.extend([
+            "--authority-type",
+            token_account::AuthorityType::Close.name(),
+        ]);
+        items.push(TokenCloseAuthorityScanItem {
+            command: migrate_command(&args),
+            token_account: address,
+            mint: state.base.mint.to_string(),
+            token_program: token_program.to_string(),
+            owner: state.base.owner.to_string(),
+        });
+    }
+    Ok(items)
+}
+
 async fn scan_sol(
     client: &Client,
     owner: &Address,
@@ -515,6 +583,8 @@ pub struct ScanOutput {
     pub program: Result<Vec<ProgramScanItem>, String>,
     pub mint: Result<Vec<MintScanItem>, String>,
     pub token: Result<Vec<TokenScanItem>, String>,
+    /// Scanned separately from `token`, since many RPC nodes don't allow it.
+    pub token_close_authority: Result<Vec<TokenCloseAuthorityScanItem>, String>,
     pub sol: Result<SolScanItem, String>,
 }
 
@@ -528,6 +598,10 @@ impl ScanOutput {
             ("program", self.program.as_ref().err()),
             ("mint", self.mint.as_ref().err()),
             ("token", self.token.as_ref().err()),
+            (
+                "token close authority",
+                self.token_close_authority.as_ref().err(),
+            ),
             ("sol", self.sol.as_ref().err()),
         ]
         .into_iter()
@@ -554,6 +628,7 @@ struct ScanJson {
     program: Option<Vec<ProgramScanItem>>,
     mint: Option<Vec<MintScanItem>>,
     token: Option<Vec<TokenScanItem>>,
+    token_close_authority: Option<Vec<TokenCloseAuthorityScanItem>>,
     sol: Option<SolScanItem>,
     /// Categories that could not be scanned, which are null above.
     errors: Vec<ScanError>,
@@ -569,6 +644,7 @@ impl From<ScanOutput> for ScanJson {
             program: output.program.ok(),
             mint: output.mint.ok(),
             token: output.token.ok(),
+            token_close_authority: output.token_close_authority.ok(),
             sol: output.sol.ok(),
             errors,
         }
@@ -591,6 +667,12 @@ impl From<ScanJson> for ScanOutput {
                 .map(Option::unwrap_or_default),
             mint: scan_result(&mut errors, "mint", json.mint).map(Option::unwrap_or_default),
             token: scan_result(&mut errors, "token", json.token).map(Option::unwrap_or_default),
+            token_close_authority: scan_result(
+                &mut errors,
+                "token close authority",
+                json.token_close_authority,
+            )
+            .map(Option::unwrap_or_default),
             sol: scan_result(&mut errors, "sol", json.sol).map(Option::unwrap_or_default),
         }
     }
@@ -661,6 +743,19 @@ pub struct TokenScanItem {
     /// immutable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reassign_command: Option<String>,
+}
+
+/// A token account that another address owns, where the scanned address is the close authority.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenCloseAuthorityScanItem {
+    pub token_account: String,
+    pub mint: String,
+    pub token_program: String,
+    /// The token account's owner, which isn't the scanned address.
+    pub owner: String,
+    /// Moves only the close authority, leaving the owner and tokens in place.
+    pub command: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -745,6 +840,22 @@ impl fmt::Display for ScanOutput {
                 }
             }
         }
+        if let Ok(token_close_authority) = &self.token_close_authority {
+            writeln!(out)?;
+            write_heading(
+                &mut out,
+                "Token accounts (close authority)",
+                token_close_authority.len(),
+            )?;
+            for item in token_close_authority {
+                writeln!(
+                    out,
+                    "  {}, mint {}, owned by {}",
+                    item.token_account, item.mint, item.owner
+                )?;
+                writeln!(out, "    {}", item.command)?;
+            }
+        }
         if let Ok(sol) = &self.sol {
             writeln!(out)?;
             if sol.lamports == 0 {
@@ -802,6 +913,7 @@ mod tests {
             program: Ok(vec![]),
             mint: Ok(vec![]),
             token: Ok(vec![]),
+            token_close_authority: Ok(vec![]),
             sol: Err("sol failed".to_string()),
         }
     }
@@ -818,6 +930,7 @@ mod tests {
                 "program": [],
                 "mint": [],
                 "token": [],
+                "tokenCloseAuthority": [],
                 "sol": null,
                 "errors": [
                     { "category": "stake", "error": "stake failed" },
@@ -859,6 +972,43 @@ mod tests {
         assert!(
             display.ends_with(
                 "Not scanned, so there may be more:\n  stake custodian: custodian failed"
+            ),
+            "{display}"
+        );
+    }
+
+    #[test]
+    fn token_close_authority_fails_on_its_own() {
+        let output = ScanOutput {
+            stake: Ok(vec![]),
+            token_close_authority: Err("close authority failed".to_string()),
+            sol: Ok(SolScanItem::default()),
+            ..partly_failed()
+        };
+        let json = serde_json::to_value(output).unwrap();
+        assert_eq!(json["token"], json!([]));
+        assert_eq!(json["tokenCloseAuthority"], json!(null));
+        assert_eq!(
+            json["errors"],
+            json!([{ "category": "token close authority", "error": "close authority failed" }])
+        );
+
+        let output = serde_json::from_value::<ScanOutput>(json).unwrap();
+        assert!(output.token.as_ref().unwrap().is_empty());
+        assert_eq!(
+            output.token_close_authority.as_ref().unwrap_err(),
+            "close authority failed"
+        );
+        let display = output.to_string();
+        assert!(display.contains("Token accounts: none"), "{display}");
+        assert!(
+            !display.contains("Token accounts (close authority)"),
+            "{display}"
+        );
+        assert!(
+            display.ends_with(
+                "Not scanned, so there may be more:\n  token close authority: close authority \
+                 failed"
             ),
             "{display}"
         );
