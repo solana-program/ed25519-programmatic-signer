@@ -10199,8 +10199,19 @@ name = "spl-ed25519-programmatic-signer-program"
 version = "0.1.0"
 dependencies = [
  "brine-ed25519",
+ "mollusk-svm",
  "pinocchio",
+ "solana-account",
+ "solana-address 2.9.0",
+ "solana-instruction 4.0.0",
+ "solana-keypair",
+ "solana-message",
+ "solana-program-error",
+ "solana-rent",
  "solana-signature",
+ "solana-signer",
+ "solana-system-interface",
+ "spl-ed25519-programmatic-signer-interface",
  "spl-programmatic-signer-core",
 ]
 

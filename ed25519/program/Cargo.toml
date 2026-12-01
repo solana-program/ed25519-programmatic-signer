@@ -23,3 +23,16 @@ pinocchio = { workspace = true, features = ["alloc"] }
 solana-signature = { workspace = true, features = ["wincode"] }
 spl-programmatic-signer-core = { workspace = true, features = ["program"] }
 
+[dev-dependencies]
+mollusk-svm = { workspace = true }
+solana-account = { workspace = true }
+solana-address = { workspace = true, features = ["atomic"] }
+solana-instruction = { workspace = true }
+solana-keypair = { workspace = true }
+solana-message = { workspace = true }
+solana-program-error = { workspace = true }
+solana-rent = { workspace = true }
+solana-signer = { workspace = true }
+solana-system-interface = { workspace = true, features = ["wincode"] }
+spl-ed25519-programmatic-signer-interface = { workspace = true, features = ["client"] }
+spl-programmatic-signer-core = { workspace = true, features = ["client"] }
