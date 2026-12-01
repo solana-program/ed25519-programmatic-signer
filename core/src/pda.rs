@@ -1,5 +1,7 @@
 #[cfg(feature = "codama")]
 use codama_macros::CodamaPda;
+#[cfg(feature = "program")]
+use pinocchio::cpi::Seed;
 use solana_address::Address;
 
 /// Programmatic signer for an authority.
@@ -30,6 +32,17 @@ impl ProgrammaticSigner {
     pub fn derive_address(program_id: &Address, authority: &Address) -> Address {
         let (address, _bump) = Self::derive_address_and_bump(program_id, authority);
         address
+    }
+
+    /// Builds the CPI signer seeds for `invoke_signed`.
+    #[cfg(feature = "program")]
+    #[inline]
+    pub fn signer_seeds<'a>(authority: &'a Address, bump: &'a u8) -> [Seed<'a>; 3] {
+        [
+            Seed::from(Self::SEED_PREFIX),
+            Seed::from(authority.as_ref()),
+            Seed::from(core::slice::from_ref(bump)),
+        ]
     }
 }
 

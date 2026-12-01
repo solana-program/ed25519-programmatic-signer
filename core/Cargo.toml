@@ -22,7 +22,7 @@ workspace = true
 
 [dependencies]
 codama-macros = { workspace = true, optional = true }
-pinocchio = { workspace = true, optional = true }
+pinocchio = { workspace = true, features = ["cpi"], optional = true }
 solana-address = { workspace = true, features = ["curve25519", "wincode"] }
 solana-hash = { workspace = true, features = ["copy", "wincode"] }
 solana-instruction = { workspace = true, features = ["wincode"], optional = true }

@@ -45,6 +45,49 @@ pub enum Error {
         ))
     )]
     ConsumeNonceNotCallable = 4,
+    /// The execution message failed validation or contains duplicate keys.
+    #[cfg_attr(
+        feature = "codama",
+        codama(error(
+            message = "The execution message failed validation or contains duplicate keys"
+        ))
+    )]
+    InvalidMessage = 5,
+    /// The first instruction of the execution message is not a valid nonce consumption marker.
+    #[cfg_attr(
+        feature = "codama",
+        codama(error(
+            message = "The first instruction of the execution message is not a valid nonce \
+                       consumption marker"
+        ))
+    )]
+    InvalidConsumeNonceInstruction = 6,
+    /// The execution message contains a disallowed self-invocation of the signer program.
+    #[cfg_attr(
+        feature = "codama",
+        codama(error(
+            message = "The execution message contains a disallowed self-invocation of the signer \
+                       program"
+        ))
+    )]
+    DisallowedSelfInvocation = 7,
+    /// An authority signature or relay signer references an out-of-range or duplicate account index.
+    #[cfg_attr(
+        feature = "codama",
+        codama(
+            error(
+                message = "An authority signature or relay signer references an out-of-range or \
+                           duplicate account index"
+            )
+        )
+    )]
+    InvalidAccountIndex = 8,
+    /// An authority signature failed verification.
+    #[cfg_attr(
+        feature = "codama",
+        codama(error(message = "An authority signature failed verification"))
+    )]
+    InvalidSignature = 9,
 }
 
 impl From<Error> for ProgramError {
