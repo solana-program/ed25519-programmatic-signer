@@ -58,3 +58,7 @@ required-features = ["client"]
 [[test]]
 name = "test_message"
 required-features = ["client"]
+
+[[test]]
+name = "test_execute"
+required-features = ["client"]
