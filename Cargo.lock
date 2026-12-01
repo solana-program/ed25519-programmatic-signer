@@ -10198,7 +10198,9 @@ dependencies = [
 name = "spl-ed25519-programmatic-signer-program"
 version = "0.1.0"
 dependencies = [
+ "brine-ed25519",
  "pinocchio",
+ "solana-signature",
  "spl-programmatic-signer-core",
 ]
 

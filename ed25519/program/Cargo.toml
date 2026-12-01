@@ -18,5 +18,8 @@ program-id = "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN"
 workspace = true
 
 [dependencies]
+brine-ed25519 = { workspace = true }
 pinocchio = { workspace = true, features = ["alloc"] }
+solana-signature = { workspace = true, features = ["wincode"] }
 spl-programmatic-signer-core = { workspace = true, features = ["program"] }
+
