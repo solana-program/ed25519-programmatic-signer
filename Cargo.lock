@@ -10185,6 +10185,13 @@ version = "0.1.0"
 dependencies = [
  "codama-macros",
  "solana-address 2.9.0",
+ "solana-hash",
+ "solana-instruction 4.0.0",
+ "solana-keypair",
+ "solana-message",
+ "solana-signature",
+ "solana-signer",
+ "spl-programmatic-signer-core",
 ]
 
 [[package]]

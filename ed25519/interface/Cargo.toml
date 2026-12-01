@@ -12,7 +12,13 @@ edition = { workspace = true }
 crate-type = ["rlib"]
 
 [features]
-codama = ["dep:codama-macros"]
+client = [
+    "dep:solana-instruction",
+    "dep:solana-message",
+    "dep:solana-signer",
+    "spl-programmatic-signer-core/client",
+]
+codama = ["dep:codama-macros", "spl-programmatic-signer-core/codama"]
 
 [package.metadata.solana]
 program-id = "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN"
@@ -23,3 +29,17 @@ workspace = true
 [dependencies]
 codama-macros = { workspace = true, optional = true }
 solana-address = { workspace = true, features = ["decode"] }
+solana-instruction = { workspace = true, optional = true }
+solana-message = { workspace = true, optional = true, features = ["wincode"] }
+solana-signature = { workspace = true, features = ["wincode"] }
+solana-signer = { workspace = true, optional = true }
+spl-programmatic-signer-core = { workspace = true }
+
+[dev-dependencies]
+solana-address = { workspace = true, features = ["atomic"] }
+solana-hash = { workspace = true }
+solana-keypair = { workspace = true }
+
+[[test]]
+name = "test_signing"
+required-features = ["client"]
