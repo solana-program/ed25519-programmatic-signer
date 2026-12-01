@@ -1813,6 +1813,8 @@ name = "core-mock-program"
 version = "0.1.0"
 dependencies = [
  "pinocchio",
+ "solana-hash",
+ "solana-sha256-hasher",
  "spl-programmatic-signer-core",
 ]
 

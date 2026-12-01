@@ -262,12 +262,30 @@ pub enum Instruction<Sig> {
 }
 
 impl<Sig> Instruction<Sig> {
-    #[inline(always)]
     pub fn try_from_bytes<'de>(bytes: &'de [u8]) -> Result<Self, ProgramError>
     where
         Sig: SchemaRead<'de, DefaultConfig, Dst = Sig>,
     {
         wincode::deserialize_exact(bytes).map_err(|_| ProgramError::InvalidInstructionData)
+    }
+}
+
+/// Returns whether self-invocation instruction data is allowed inside an `Execute` payload.
+///
+/// Permits only nonce management instructions and blocks everything else (including empty data,
+/// nested `Execute`, nested `ConsumeNonce`, and unknown discriminators).
+#[cfg(any(feature = "program", test))]
+pub(crate) fn is_allowed_self_instruction<Sig>(data: &[u8]) -> bool
+where
+    Sig: for<'de> SchemaRead<'de, DefaultConfig, Dst = Sig>,
+{
+    match Instruction::<Sig>::try_from_bytes(data) {
+        Ok(
+            Instruction::InitializeNonce
+            | Instruction::WithdrawNonce { .. }
+            | Instruction::CloseNonce,
+        ) => true,
+        Ok(Instruction::Execute { .. } | Instruction::ConsumeNonce) | Err(_) => false,
     }
 }
 
@@ -418,7 +436,7 @@ where
 #[cfg(test)]
 mod tests {
     use {
-        super::{AuthoritySignature, Instruction},
+        super::{AuthoritySignature, Instruction, is_allowed_self_instruction},
         alloc::vec,
         solana_hash::Hash,
         solana_message::{MessageHeader, compiled_instruction::CompiledInstruction},
@@ -492,5 +510,27 @@ mod tests {
             Instruction::<u8>::try_from_bytes(&[tag]),
             Err(ProgramError::InvalidInstructionData)
         );
+    }
+
+    #[test_case(Instruction::InitializeNonce, true)]
+    #[test_case(Instruction::WithdrawNonce { lamports: 42 }, true)]
+    #[test_case(Instruction::CloseNonce, true)]
+    #[test_case(sample_execute(), false)]
+    #[test_case(Instruction::ConsumeNonce, false)]
+    fn self_instruction_filter_allows_only_nonce_management(
+        instruction: Instruction<u8>,
+        allowed: bool,
+    ) {
+        let mut bytes = wincode::serialize(&instruction).unwrap();
+        assert_eq!(is_allowed_self_instruction::<u8>(&bytes), allowed);
+
+        bytes.push(0);
+        assert!(!is_allowed_self_instruction::<u8>(&bytes));
+    }
+
+    #[test_case(&[]; "empty")]
+    #[test_case(&[5]; "unknown")]
+    fn self_instruction_filter_rejects_invalid_bytes(data: &[u8]) {
+        assert!(!is_allowed_self_instruction::<u8>(data));
     }
 }

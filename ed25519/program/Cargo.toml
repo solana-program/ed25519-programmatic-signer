@@ -18,5 +18,5 @@ program-id = "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN"
 workspace = true
 
 [dependencies]
-pinocchio = { workspace = true }
+pinocchio = { workspace = true, features = ["alloc"] }
 spl-programmatic-signer-core = { workspace = true, features = ["program"] }
