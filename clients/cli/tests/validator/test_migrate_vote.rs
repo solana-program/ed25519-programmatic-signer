@@ -5,8 +5,8 @@ use {
             helpers::{TestEnv, run_psigner},
         },
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, migrate_with_stderr,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, migrate_with_stderr,
         },
     },
     base64::{Engine, prelude::BASE64_STANDARD},
@@ -100,13 +100,13 @@ pub async fn migrates_vote_withdrawer_to_new_owner(env: &TestEnv) {
         &[authorization(&new_owner.pubkey())],
         &[old_withdrawer.pubkey()],
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -168,7 +168,7 @@ pub async fn migrates_vote_withdrawer_to_new_owner(env: &TestEnv) {
 /// Simulate `execution_message` against `nonce_account`, returning the JSON summary.
 fn simulate(
     env: &TestEnv,
-    execution_message: &str,
+    message: &str,
     nonce_account: &Address,
     extra: &[&str],
 ) -> serde_json::Value {
@@ -179,7 +179,7 @@ fn simulate(
         "json-compact",
         "transaction",
         "simulate",
-        execution_message,
+        message,
     ];
     let nonce_account = nonce_account.to_string();
     args.push(&nonce_account);
@@ -216,7 +216,7 @@ pub async fn simulates_vote_withdrawer_migration(env: &TestEnv) {
     let new_owner_signing_pubkey = new_owner.pubkey().to_string();
     let value = simulate(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &["--signing-pubkey", &new_owner_signing_pubkey],
     );
@@ -233,7 +233,7 @@ pub async fn simulates_vote_withdrawer_migration(env: &TestEnv) {
     let vote = create_vote_account(env, &identity, &old_withdrawer.pubkey()).await;
     let nonce_account = create_nonce(env, &old_withdrawer.pubkey());
     let migration: VoteMigrationOutput = migrate(env, "vote", &vote, None, &[]);
-    let value = simulate(env, &migration.execution_message, &nonce_account, &[]);
+    let value = simulate(env, &migration.message, &nonce_account, &[]);
     assert_eq!(
         value["authorityChanges"],
         withdrawer_change(&vote, &old_withdrawer.pubkey(), &old_withdrawer.pubkey())
@@ -371,7 +371,7 @@ pub async fn migrates_vote_withdrawer_between_programmatic_signers(env: &TestEnv
     // Whoever holds the old signing pubkey authorizes its programmatic signer alongside the new one.
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[&old_owner],
@@ -411,7 +411,7 @@ pub async fn migrates_vote_withdrawer_held_by_identity(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &identity,
         &[],

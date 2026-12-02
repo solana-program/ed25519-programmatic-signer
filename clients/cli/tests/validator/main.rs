@@ -435,8 +435,8 @@ fn main() -> ExitCode {
             runtime_handle
         ),
         ignored_async_trial!(rejects_invalid_sol_migrations, env, runtime_handle),
-        ignored_async_trial!(scans_owner_for_migrations, env, runtime_handle),
-        ignored_async_trial!(rejects_invalid_scans, env, runtime_handle),
+        async_trial!(scans_owner_for_migrations, env, runtime_handle),
+        async_trial!(rejects_invalid_scans, env, runtime_handle),
         ignored_async_trial!(
             submits_chain_signed_offline_with_next_nonce,
             env,

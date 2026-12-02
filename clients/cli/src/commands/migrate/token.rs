@@ -1,7 +1,5 @@
 use {
-    super::{
-        RequiredSigners, default_new_authority, execution_message, new_owner_programmatic_signer,
-    },
+    super::{RequiredSigners, default_new_authority, message, new_owner_programmatic_signer},
     crate::{client::Client, output::OutputFormat},
     anyhow::{Context, Result, anyhow, bail, ensure},
     base64::{Engine, prelude::BASE64_STANDARD},
@@ -143,12 +141,12 @@ pub(super) async fn run(
         Some(new_authority) => new_authority,
         None => resolve_new_authority(command.new_authority_signing_pubkey, owner)?,
     };
-    // The executor calls the token program through CPI, which the CPI guard blocks.
+    // Execute invokes the token program through CPI, which the CPI guard blocks.
     if let Ok(guard) = source_account.get_extension::<CpiGuard>() {
         ensure!(
             !bool::from(guard.lock_cpi),
-            "token account {source} has the CPI guard enabled, which blocks transfers through the \
-             message executor. Disable it first"
+            "token account {source} has the CPI guard enabled, which blocks transfers via CPI \
+             during Execute. Disable it first"
         );
     }
 
@@ -350,7 +348,7 @@ pub(super) async fn run(
         b"migrate tokens",
         &[&new_owner_programmatic_signer],
     ));
-    let execution_message = execution_message(&new_owner_programmatic_signer, &instructions)?;
+    let message = message(&new_owner_programmatic_signer, &instructions)?;
 
     output.render(&TokenMigrationOutput {
         mint: command.mint.to_string(),
@@ -363,8 +361,8 @@ pub(super) async fn run(
         rent_recipient: close.then(|| rent_recipient.to_string()),
         new_authority: new_owner_programmatic_signer.to_string(),
         new_authority_signing_pubkey: new_authority_signing_pubkey.to_string(),
-        required_signers: RequiredSigners::new(&execution_message, &[new_authority_signing_pubkey]),
-        execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+        required_signers: RequiredSigners::new(&message, &[new_authority_signing_pubkey]),
+        message: BASE64_STANDARD.encode(message.serialize()),
     })
 }
 
@@ -490,7 +488,7 @@ pub struct TokenMigrationOutput {
     pub new_authority_signing_pubkey: String,
     #[serde(flatten)]
     pub required_signers: RequiredSigners,
-    pub execution_message: String,
+    pub message: String,
 }
 
 impl fmt::Display for TokenMigrationOutput {
@@ -529,7 +527,7 @@ impl fmt::Display for TokenMigrationOutput {
         writeln!(f)?;
         writeln!(f, "{}", self.required_signers)?;
         writeln!(f)?;
-        write!(f, "Execution message (base64):\n{}", self.execution_message)
+        write!(f, "Message (base64):\n{}", self.message)
     }
 }
 

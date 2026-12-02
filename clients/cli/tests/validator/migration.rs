@@ -14,8 +14,8 @@ use {
     solana_message::{VersionedMessage, v1},
     solana_signer::Signer,
     solana_transaction::Transaction,
-    spl_nonce_interface::state::Nonce,
     spl_programmatic_signer_cli::{Authorization, NonceCreateOutput, RequiredSigners},
+    spl_programmatic_signer_core::state::Nonce,
     tempfile::NamedTempFile,
 };
 
@@ -27,10 +27,10 @@ pub fn authorization(authority: &Address) -> Authorization {
     }
 }
 
-pub fn decode_execution_message(execution_message: &str) -> v1::Message {
-    let bytes = BASE64_STANDARD.decode(execution_message).unwrap();
+pub fn decode_message(message: &str) -> v1::Message {
+    let bytes = BASE64_STANDARD.decode(message).unwrap();
     let VersionedMessage::V1(message) = wincode::deserialize_exact(&bytes).unwrap() else {
-        panic!("expected a v1 execution message");
+        panic!("expected a v1 message");
     };
     message
 }
@@ -80,7 +80,7 @@ pub async fn send(env: &TestEnv, instructions: &[Instruction], signers: &[&Keypa
         .unwrap();
 }
 
-/// An SPL nonce account whose authority is `authority`'s programmatic signer.
+/// A nonce account whose authority is `authority`'s programmatic signer.
 pub fn create_nonce(env: &TestEnv, authority: &Address) -> Address {
     let create = run_psigner(&[
         "-C",
@@ -188,20 +188,13 @@ pub fn migrate_error_with_args(env: &TestEnv, args: &[&str]) -> String {
 /// it with the forwarded signers signing the relay transaction.
 pub async fn execute_as_new_owner(
     env: &TestEnv,
-    execution_message: &str,
+    message: &str,
     nonce_account: &Address,
     new_owner: &Keypair,
     other_authorities: &[&Keypair],
     relay_signers: &[&Keypair],
 ) {
-    let signed = sign_as_new_owner(
-        env,
-        execution_message,
-        nonce_account,
-        new_owner,
-        other_authorities,
-    )
-    .await;
+    let signed = sign_as_new_owner(env, message, nonce_account, new_owner, other_authorities).await;
     let relay_signer_files = relay_signers
         .iter()
         .map(|signer| keypair_file(signer))
@@ -242,7 +235,7 @@ impl SignedMigration {
 /// authority, and any other authorities whose programmatic signers the migration needs.
 pub async fn sign_as_new_owner(
     env: &TestEnv,
-    execution_message: &str,
+    message: &str,
     nonce_account: &Address,
     new_owner: &Keypair,
     other_authorities: &[&Keypair],
@@ -269,7 +262,7 @@ pub async fn sign_as_new_owner(
         "transaction",
         "sign",
         "--execution-message",
-        execution_message,
+        message,
         "--nonce-account",
         &nonce_account_arg,
         "--nonce-authority",

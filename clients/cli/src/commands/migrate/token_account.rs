@@ -1,6 +1,6 @@
 use {
     super::{
-        RequiredSigners, default_new_authority, execution_message, new_owner_programmatic_signer,
+        RequiredSigners, default_new_authority, message, new_owner_programmatic_signer,
         warn_kept_authorities,
     },
     crate::{client::Client, output::OutputFormat},
@@ -64,9 +64,9 @@ pub(crate) struct TokenAccountCommand {
     #[clap(long)]
     new_authority_signing_pubkey: Option<Address>,
 
-    /// Move only these authorities. Repeat, or separate with commas, to move several in one execution message. Moves the
-    /// owner and the close authority when omitted, skipping the close authority if it is not set,
-    /// since it then defaults to the owner.
+    /// Move only these authorities. Repeat, or separate with commas, to move several in one
+    /// message. Moves the owner and the close authority when omitted, skipping the close
+    /// authority if it is not set, since it then defaults to the owner.
     #[clap(
         long = "authority-type",
         value_name = "AUTHORITY_TYPE",
@@ -143,7 +143,7 @@ pub(super) async fn run(
         ensure!(
             !bool::from(guard.lock_cpi),
             "token account {address} has the CPI guard enabled, which blocks changing its \
-             authorities through the message executor. Disable it first"
+             authorities via CPI during Execute. Disable it first"
         );
     }
     let moves_owner = roles.contains(&AuthorityType::Owner);
@@ -229,7 +229,7 @@ pub(super) async fn run(
         memo(&roles, &new_owner_programmatic_signer).as_bytes(),
         &[&new_owner_programmatic_signer],
     ));
-    let execution_message = execution_message(&new_owner_programmatic_signer, &instructions)?;
+    let message = message(&new_owner_programmatic_signer, &instructions)?;
 
     // Changing the owner revokes any delegate, and unsets a wrapped SOL account's close
     // authority.
@@ -263,8 +263,8 @@ pub(super) async fn run(
         unset_close_authority: unset_close_authority.map(|authority| authority.to_string()),
         new_authority: new_owner_programmatic_signer.to_string(),
         new_authority_signing_pubkey: new_authority_signing_pubkey.to_string(),
-        required_signers: RequiredSigners::new(&execution_message, &[new_authority_signing_pubkey]),
-        execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+        required_signers: RequiredSigners::new(&message, &[new_authority_signing_pubkey]),
+        message: BASE64_STANDARD.encode(message.serialize()),
     })
 }
 
@@ -306,7 +306,7 @@ pub struct TokenAccountMigrationOutput {
     pub new_authority_signing_pubkey: String,
     #[serde(flatten)]
     pub required_signers: RequiredSigners,
-    pub execution_message: String,
+    pub message: String,
 }
 
 impl fmt::Display for TokenAccountMigrationOutput {
@@ -355,6 +355,6 @@ impl fmt::Display for TokenAccountMigrationOutput {
         writeln!(f)?;
         writeln!(f, "{}", self.required_signers)?;
         writeln!(f)?;
-        write!(f, "Execution message (base64):\n{}", self.execution_message)
+        write!(f, "Message (base64):\n{}", self.message)
     }
 }

@@ -2,8 +2,8 @@ use {
     crate::{
         common::{execute::programmatic_signer, helpers::TestEnv},
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, migrate_with_stderr, send,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, migrate_with_stderr, send,
         },
     },
     solana_address::Address,
@@ -130,7 +130,7 @@ async fn migrates_mint_authorities(env: &TestEnv, token_program: &Address) {
         &["--authority-type", "freeze", "--authority-type", "mint"],
     );
     assert_eq!(named.authority_types, ["mint", "freeze"]);
-    assert_eq!(named.execution_message, migration.execution_message);
+    assert_eq!(named.message, migration.message);
     assert_eq!(
         migration.new_authority,
         new_owner_programmatic_signer.to_string()
@@ -145,7 +145,7 @@ async fn migrates_mint_authorities(env: &TestEnv, token_program: &Address) {
         &[mint_authority.pubkey(), freeze_authority.pubkey()],
     );
 
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
     // `SetAuthority` doesn't list the new authority, so the memo must, or nothing onchain would
@@ -163,7 +163,7 @@ async fn migrates_mint_authorities(env: &TestEnv, token_program: &Address) {
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -211,7 +211,7 @@ async fn migrates_mint_authorities_one_at_a_time(env: &TestEnv, token_program: &
         freeze.new_authority_signing_pubkey,
         owner.pubkey().to_string()
     );
-    let message = decode_execution_message(&freeze.execution_message);
+    let message = decode_message(&freeze.message);
     assert_eq!(
         message.instructions.last().unwrap().data,
         format!("migrate freeze authority to {owner_signer}").as_bytes()
@@ -221,15 +221,7 @@ async fn migrates_mint_authorities_one_at_a_time(env: &TestEnv, token_program: &
         &[authorization(&owner.pubkey())],
         &[owner.pubkey()],
     );
-    execute_as_new_owner(
-        env,
-        &freeze.execution_message,
-        &nonce_account,
-        &owner,
-        &[],
-        &[&owner],
-    )
-    .await;
+    execute_as_new_owner(env, &freeze.message, &nonce_account, &owner, &[], &[&owner]).await;
     assert_eq!(
         mint_authorities(env, &mint).await,
         (Some(owner.pubkey()), Some(owner_signer))
@@ -278,7 +270,7 @@ async fn migrates_mint_authorities_one_at_a_time(env: &TestEnv, token_program: &
     assert!(!stderr.contains("Warning"), "{stderr}");
     execute_as_new_owner(
         env,
-        &mint_only.execution_message,
+        &mint_only.message,
         &nonce_account,
         &owner,
         &[],
@@ -332,7 +324,7 @@ pub async fn migrates_mint_authorities_between_programmatic_signers(env: &TestEn
     // Whoever holds the old signing pubkey authorizes its programmatic signer alongside the new one.
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[&old_owner],
@@ -367,7 +359,7 @@ pub async fn migrates_mint_without_freeze_authority(env: &TestEnv) {
     assert_eq!(migration.unset_authority_types, ["freeze"]);
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -614,7 +606,7 @@ pub async fn migrates_token_2022_extension_authorities(env: &TestEnv) {
         &[authorization(&owner.pubkey())],
         &[owner.pubkey()],
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(
         message.instructions.last().unwrap().data,
         format!(
@@ -640,7 +632,7 @@ pub async fn migrates_token_2022_extension_authorities(env: &TestEnv) {
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &owner,
         &[],
@@ -707,7 +699,7 @@ pub async fn migrates_some_token_2022_extension_authorities(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],

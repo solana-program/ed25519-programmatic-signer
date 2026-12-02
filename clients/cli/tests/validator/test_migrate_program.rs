@@ -2,8 +2,8 @@ use {
     crate::{
         common::{execute::programmatic_signer, helpers::TestEnv},
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, send,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, send,
         },
     },
     base64::{Engine, prelude::BASE64_STANDARD},
@@ -149,13 +149,13 @@ pub async fn migrates_program_upgrade_authority_to_new_owner(env: &TestEnv) {
         &[authorization(&new_owner.pubkey())],
         &[old_authority.pubkey()],
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -266,7 +266,7 @@ pub async fn migrates_program_upgrade_authority_between_programmatic_signers(env
     // Whoever holds the old signing pubkey authorizes its programmatic signer alongside the new one.
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[&old_owner],

@@ -2,8 +2,8 @@ use {
     crate::{
         common::{execute::programmatic_signer, helpers::TestEnv},
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, send,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, send,
         },
     },
     solana_address::Address,
@@ -80,7 +80,7 @@ pub async fn migrates_sol_to_new_owner(env: &TestEnv) {
         &[owner.pubkey()],
     );
 
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
     let program_ids = message
@@ -103,7 +103,7 @@ pub async fn migrates_sol_to_new_owner(env: &TestEnv) {
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -128,7 +128,7 @@ pub async fn migrates_sol_to_new_owner(env: &TestEnv) {
     assert!(migration.closes_account);
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -184,7 +184,7 @@ pub async fn migrates_sol_between_programmatic_signers(env: &TestEnv) {
     // Whoever holds the old signing pubkey authorizes its programmatic signer alongside the new one.
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[&old_owner],
@@ -247,7 +247,7 @@ pub async fn rejects_invalid_sol_migrations(env: &TestEnv) {
     assert!(
         stderr.contains(&format!(
             "account {nonce_account} is owned by {}, not the System Program",
-            spl_nonce_interface::id()
+            spl_ed25519_programmatic_signer_interface::id()
         )),
         "{stderr}"
     );

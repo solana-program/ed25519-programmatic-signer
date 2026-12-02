@@ -16,7 +16,7 @@ use {
     solana_hash::Hash,
     solana_instruction::Instruction,
     solana_message::v1,
-    spl_ed25519_signer_client::ProgrammaticSigner,
+    spl_programmatic_signer_core::pda::ProgrammaticSigner,
     std::{collections::BTreeMap, fmt},
 };
 
@@ -28,10 +28,10 @@ pub(crate) struct MigrateCommand {
 
 #[derive(Debug, Subcommand)]
 enum MigrateSubcommand {
-    /// Build an execution message moving a Token or Token-2022 mint's authorities, including
+    /// Build a v1 message moving a Token or Token-2022 mint's authorities, including
     /// Token-2022 extension authorities, to a programmatic signer.
     Mint(mint::MintCommand),
-    /// Build an execution message moving a program's upgrade authority to a programmatic signer.
+    /// Build a v1 message moving a program's upgrade authority to a programmatic signer.
     Program(program::ProgramCommand),
     /// List the accounts and balances an address controls that the other migrate commands can
     /// move, with the command for each.
@@ -45,17 +45,17 @@ enum MigrateSubcommand {
     /// authorities the address also holds. A mint where it holds only extension authorities is
     /// not found.
     Scan(scan::ScanCommand),
-    /// Build an execution message moving SOL to a programmatic signer.
+    /// Build a v1 message moving SOL to a programmatic signer.
     Sol(sol::SolCommand),
-    /// Build an execution message moving a stake account's authorities to a programmatic signer.
+    /// Build a v1 message moving a stake account's authorities to a programmatic signer.
     Stake(stake::StakeCommand),
-    /// Build an execution message moving tokens to a programmatic signer's associated token
+    /// Build a v1 message moving tokens to a programmatic signer's associated token
     /// account.
     Token(token::TokenCommand),
-    /// Build an execution message moving a token account's owner and close authority to a
+    /// Build a v1 message moving a token account's owner and close authority to a
     /// programmatic signer, leaving its tokens in place.
     TokenAccount(token_account::TokenAccountCommand),
-    /// Build an execution message moving a vote account's withdraw authority to a programmatic
+    /// Build a v1 message moving a vote account's withdraw authority to a programmatic
     /// signer.
     Vote(vote::VoteCommand),
 }
@@ -79,8 +79,8 @@ pub(crate) async fn run(
     }
 }
 
-/// The programmatic signer that becomes the new authority. Its signing pubkey must be an Ed25519
-/// key, since only an Ed25519 key can sign authorization messages for its PDA.
+/// The programmatic signer that becomes the new authority. Its authority key must be an Ed25519
+/// key, since only an Ed25519 key can sign execution messages for its PDA.
 fn new_owner_programmatic_signer(new_authority_signing_pubkey: &Address) -> Result<Address> {
     ensure!(
         new_authority_signing_pubkey.is_on_curve(),
@@ -88,7 +88,7 @@ fn new_owner_programmatic_signer(new_authority_signing_pubkey: &Address) -> Resu
          Pass the signing pubkey, not its programmatic signer"
     );
     Ok(ProgrammaticSigner::derive_address(
-        &spl_ed25519_signer_client::id(),
+        &spl_ed25519_programmatic_signer_interface::id(),
         new_authority_signing_pubkey,
     ))
 }
@@ -128,32 +128,33 @@ fn warn_kept_authorities<'a>(
     }
 }
 
-/// Compile the execution message for a migration to `new_owner_programmatic_signer`.
+/// Compile the v1 message for a migration to `new_owner_programmatic_signer`.
 ///
-/// An execution message pays no fee, but v1 requires a writable signer first. The new authority's
-/// programmatic signer signs every migration, so using it adds no signer. Submit promotes it
+/// A migration message pays no fee, but v1 requires a writable signer first. The new authority's
+/// programmatic signer signs every migration, so using it adds no signer. `Execute` authorizes it
 /// rather than verifying a signature for it, so it does not need to be on curve.
-fn execution_message(
+fn message(
     new_owner_programmatic_signer: &Address,
     instructions: &[Instruction],
 ) -> Result<v1::Message> {
-    // `transaction sign` replaces the blockhash with the SPL nonce value.
+    // `transaction sign` builds the execution message from these payload instructions and binds
+    // the expected nonce value.
     let message = v1::Message::try_compile_with_config(
         new_owner_programmatic_signer,
         instructions,
         Hash::default(),
         v1::TransactionConfig::empty(),
     )
-    .context("failed to compile execution message")?;
-    message.validate().context("invalid execution message")?;
+    .context("failed to compile message")?;
+    message.validate().context("invalid message")?;
     Ok(message)
 }
 
-/// Who must sign an execution message, besides the nonce authority chosen in `transaction sign`.
+/// Who must sign a v1 message, besides the nonce authority chosen in `transaction sign`.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequiredSigners {
-    /// Off-curve signers, which a signing pubkey promotes by signing with `transaction sign`.
+    /// Off-curve signers, which a signing pubkey authorizes by signing with `transaction sign`.
     pub authorizations: Vec<Authorization>,
     /// On-curve signers, which sign the relay transaction with `transaction submit`.
     pub forwarded_signers: Vec<String>,
@@ -169,9 +170,8 @@ pub struct Authorization {
 }
 
 impl RequiredSigners {
-    fn new(execution_message: &v1::Message, known_signer_pubkeys: &[Address]) -> Self {
-        let signers = &execution_message.account_keys
-            [..usize::from(execution_message.header.num_required_signatures)];
+    fn new(message: &v1::Message, known_signer_pubkeys: &[Address]) -> Self {
+        let signers = &message.account_keys[..usize::from(message.header.num_required_signatures)];
         let (forwarded_signers, programmatic_signers): (Vec<&Address>, Vec<_>) =
             signers.iter().partition(|address| address.is_on_curve());
         Self {
@@ -183,7 +183,7 @@ impl RequiredSigners {
                         .iter()
                         .find(|signer_pubkey| {
                             ProgrammaticSigner::derive_address(
-                                &spl_ed25519_signer_client::id(),
+                                &spl_ed25519_programmatic_signer_interface::id(),
                                 signer_pubkey,
                             ) == *programmatic_signer
                         })

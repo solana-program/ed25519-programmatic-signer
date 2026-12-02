@@ -1,7 +1,5 @@
 use {
-    super::{
-        RequiredSigners, default_new_authority, execution_message, new_owner_programmatic_signer,
-    },
+    super::{RequiredSigners, default_new_authority, message, new_owner_programmatic_signer},
     crate::{client::Client, output::OutputFormat},
     anyhow::{Result, bail, ensure},
     base64::{Engine, prelude::BASE64_STANDARD},
@@ -78,15 +76,15 @@ pub(super) async fn run(
         &upgrade_authority,
         &new_owner_programmatic_signer,
     );
-    let execution_message = execution_message(&new_owner_programmatic_signer, &[instruction])?;
+    let message = message(&new_owner_programmatic_signer, &[instruction])?;
 
     output.render(&ProgramMigrationOutput {
         program: command.program.to_string(),
         program_data: programdata_address.to_string(),
         new_authority: new_owner_programmatic_signer.to_string(),
         new_authority_signing_pubkey: new_authority_signing_pubkey.to_string(),
-        required_signers: RequiredSigners::new(&execution_message, &[new_authority_signing_pubkey]),
-        execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+        required_signers: RequiredSigners::new(&message, &[new_authority_signing_pubkey]),
+        message: BASE64_STANDARD.encode(message.serialize()),
     })
 }
 
@@ -99,7 +97,7 @@ pub struct ProgramMigrationOutput {
     pub new_authority_signing_pubkey: String,
     #[serde(flatten)]
     pub required_signers: RequiredSigners,
-    pub execution_message: String,
+    pub message: String,
 }
 
 impl fmt::Display for ProgramMigrationOutput {
@@ -115,6 +113,6 @@ impl fmt::Display for ProgramMigrationOutput {
         writeln!(f)?;
         writeln!(f, "{}", self.required_signers)?;
         writeln!(f)?;
-        write!(f, "Execution message (base64):\n{}", self.execution_message)
+        write!(f, "Message (base64):\n{}", self.message)
     }
 }

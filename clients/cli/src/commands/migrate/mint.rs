@@ -1,6 +1,6 @@
 use {
     super::{
-        RequiredSigners, default_new_authority, execution_message, new_owner_programmatic_signer,
+        RequiredSigners, default_new_authority, message, new_owner_programmatic_signer,
         warn_kept_authorities,
     },
     crate::{
@@ -33,7 +33,7 @@ pub(crate) struct MintCommand {
     new_authority_signing_pubkey: Option<Address>,
 
     /// Move only these authorities. Repeat, or separate with commas, to move several in one
-    /// execution message. All but mint and freeze belong to Token-2022 extensions. Moves every
+    /// message. All but mint and freeze belong to Token-2022 extensions. Moves every
     /// authority the mint has when omitted, skipping any that are not set.
     #[clap(
         long = "authority-type",
@@ -153,7 +153,7 @@ pub(super) async fn run(
         memo(&roles, &new_owner_programmatic_signer).as_bytes(),
         &[&new_owner_programmatic_signer],
     ));
-    let execution_message = execution_message(&new_owner_programmatic_signer, &instructions)?;
+    let message = message(&new_owner_programmatic_signer, &instructions)?;
 
     // Only possible with --authority-type, since otherwise every set authority moves.
     warn_kept_authorities(
@@ -173,8 +173,8 @@ pub(super) async fn run(
         unset_authority_types: unset.iter().map(|role| role.name().to_string()).collect(),
         new_authority: new_owner_programmatic_signer.to_string(),
         new_authority_signing_pubkey: new_authority_signing_pubkey.to_string(),
-        required_signers: RequiredSigners::new(&execution_message, &[new_authority_signing_pubkey]),
-        execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+        required_signers: RequiredSigners::new(&message, &[new_authority_signing_pubkey]),
+        message: BASE64_STANDARD.encode(message.serialize()),
     })
 }
 
@@ -228,7 +228,7 @@ pub struct MintMigrationOutput {
     pub new_authority_signing_pubkey: String,
     #[serde(flatten)]
     pub required_signers: RequiredSigners,
-    pub execution_message: String,
+    pub message: String,
 }
 
 impl fmt::Display for MintMigrationOutput {
@@ -251,6 +251,6 @@ impl fmt::Display for MintMigrationOutput {
         writeln!(f)?;
         writeln!(f, "{}", self.required_signers)?;
         writeln!(f)?;
-        write!(f, "Execution message (base64):\n{}", self.execution_message)
+        write!(f, "Message (base64):\n{}", self.message)
     }
 }

@@ -5,8 +5,8 @@ use {
             helpers::{TestEnv, run_psigner},
         },
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, send,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, send,
         },
     },
     base64::{Engine, prelude::BASE64_STANDARD},
@@ -277,7 +277,7 @@ async fn migrates_tokens(env: &TestEnv, token_program: &Address) {
         &[owner.pubkey()],
     );
 
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
     let program_ids = message
@@ -301,7 +301,7 @@ async fn migrates_tokens(env: &TestEnv, token_program: &Address) {
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -323,11 +323,11 @@ async fn migrates_tokens(env: &TestEnv, token_program: &Address) {
     assert_eq!(migration.amount, "7.5");
     assert_eq!(migration.funder, None);
     assert_eq!(migration.rent_recipient, None);
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.instructions.len(), 2);
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -380,7 +380,7 @@ async fn migrates_tokens(env: &TestEnv, token_program: &Address) {
         &[authorization(&new_owner.pubkey())],
         &[owner.pubkey()],
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     let program_ids = message
         .instructions
         .iter()
@@ -390,7 +390,7 @@ async fn migrates_tokens(env: &TestEnv, token_program: &Address) {
     let rent = env.rpc.get_balance(&source).await.unwrap();
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -459,7 +459,7 @@ async fn migrates_tokens_from_source(env: &TestEnv, token_program: &Address) {
     let owner_balance = env.rpc.get_balance(&owner.pubkey()).await.unwrap();
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &owner,
         &[],
@@ -494,7 +494,7 @@ async fn migrates_tokens_from_source(env: &TestEnv, token_program: &Address) {
         None,
         &["--owner", &owner.pubkey().to_string()],
     );
-    assert_eq!(from_source.execution_message, from_owner.execution_message);
+    assert_eq!(from_source.message, from_owner.message);
 }
 
 pub async fn migrates_token_balance_from_source(env: &TestEnv) {
@@ -563,7 +563,7 @@ pub async fn migrates_tokens_from_reassigned_associated_account(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -730,7 +730,7 @@ async fn migrates_tokens_to_destination(env: &TestEnv, token_program: &Address) 
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -764,10 +764,7 @@ async fn migrates_tokens_to_destination(env: &TestEnv, token_program: &Address) 
         Some(&new_owner.pubkey()),
         &["--owner", &owner_arg],
     );
-    assert_eq!(
-        to_destination.execution_message,
-        to_associated.execution_message
-    );
+    assert_eq!(to_destination.message, to_associated.message);
 }
 
 pub async fn migrates_token_balance_to_destination(env: &TestEnv) {
@@ -983,7 +980,7 @@ pub async fn migrates_tokens_past_reassigned_destination(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -1024,7 +1021,7 @@ pub async fn migrates_tokens_with_funder(env: &TestEnv) {
         migration.rent_recipient,
         Some(new_owner.pubkey().to_string())
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     let close = message
         .instructions
         .iter()
@@ -1054,7 +1051,7 @@ pub async fn migrates_tokens_with_funder(env: &TestEnv) {
     let rent = env.rpc.get_balance(&source).await.unwrap();
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -1121,7 +1118,7 @@ pub async fn migrates_tokens_between_programmatic_signers(env: &TestEnv) {
     // Whoever holds the old signing pubkey authorizes its programmatic signer alongside the new one.
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[&old_owner],
@@ -1195,7 +1192,7 @@ pub async fn migrates_tokens_with_transfer_fee(env: &TestEnv) {
         &mint,
         &token_program,
     );
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     let data = message
         .instructions
         .iter()
@@ -1236,7 +1233,7 @@ pub async fn migrates_tokens_with_transfer_fee(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -1342,7 +1339,7 @@ pub async fn migrates_tokens_with_close_authority(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],

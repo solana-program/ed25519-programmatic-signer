@@ -5,8 +5,8 @@ use {
             helpers::{TestEnv, run_psigner},
         },
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, migrate, migrate_error, migrate_with_stderr, send,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            migrate, migrate_error, migrate_with_stderr, send,
         },
         test_migrate_token::{DECIMALS, create_mint, mint_tokens},
     },
@@ -194,7 +194,7 @@ async fn migrates_token_account_authorities(env: &TestEnv, token_program: &Addre
         &["--authority-type", "close", "--authority-type", "owner"],
     );
     assert_eq!(named.authority_types, ["owner", "close"]);
-    assert_eq!(named.execution_message, migration.execution_message);
+    assert_eq!(named.message, migration.message);
     assert_eq!(migration.unset_close_authority, None);
     assert_eq!(
         migration.new_authority,
@@ -206,7 +206,7 @@ async fn migrates_token_account_authorities(env: &TestEnv, token_program: &Addre
         &[owner.pubkey()],
     );
 
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     // `SetAuthority` data is its tag then the authority type. The close authority moves first.
     let authority_types = message.instructions[..2]
         .iter()
@@ -236,7 +236,7 @@ async fn migrates_token_account_authorities(env: &TestEnv, token_program: &Addre
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -308,7 +308,7 @@ pub async fn migrates_token_account_authorities_one_at_a_time(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -340,7 +340,7 @@ pub async fn migrates_token_account_authorities_one_at_a_time(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -470,7 +470,7 @@ pub async fn migrates_associated_token_account_with_allow_ata(env: &TestEnv) {
 
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -510,7 +510,7 @@ pub async fn migrates_associated_token_account_with_allow_ata(env: &TestEnv) {
     assert!(migration.associated);
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -549,7 +549,7 @@ pub async fn migrates_wrapped_sol_token_account(env: &TestEnv) {
     );
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],
@@ -584,7 +584,7 @@ pub async fn migrates_wrapped_sol_token_account(env: &TestEnv) {
     assert_eq!(migration.unset_close_authority, None);
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         &nonce_account,
         &new_owner,
         &[],

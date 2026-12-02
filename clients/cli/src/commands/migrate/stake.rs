@@ -1,6 +1,6 @@
 use {
     super::{
-        RequiredSigners, default_new_authority, execution_message, new_owner_programmatic_signer,
+        RequiredSigners, default_new_authority, message, new_owner_programmatic_signer,
         warn_kept_authorities,
     },
     crate::{client::Client, output::OutputFormat},
@@ -16,7 +16,7 @@ use {
     std::fmt,
 };
 
-/// Declared in the order the execution message moves them: `run` takes the types in
+/// Declared in the order the message moves them: `run` takes the types in
 /// `value_variants` order, whatever order `--authority-type` names them in. The custodian must
 /// move after the withdrawer: changing the withdrawer during a lockup is co-signed by the current
 /// custodian, which would no longer be the custodian once it moves.
@@ -59,7 +59,7 @@ pub(crate) struct StakeCommand {
     new_authority_signing_pubkey: Option<Address>,
 
     /// Move only these authority types. Repeat, or separate with commas, to move several in one
-    /// execution message. Moves both the staker and the withdrawer when omitted, and the lockup
+    /// message. Moves both the staker and the withdrawer when omitted, and the lockup
     /// custodian too if a lockup is in force and the custodian is the current staker or withdrawer.
     #[clap(
         long = "authority-type",
@@ -173,7 +173,7 @@ pub(super) async fn run(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let execution_message = execution_message(&new_owner_programmatic_signer, &instructions)?;
+    let message = message(&new_owner_programmatic_signer, &instructions)?;
 
     // Only possible with --authority-type, since by default the custodian moves when it's held by
     // one of the moved authorities.
@@ -208,8 +208,8 @@ pub(super) async fn run(
         new_authority: new_owner_programmatic_signer.to_string(),
         new_authority_signing_pubkey: new_authority_signing_pubkey.to_string(),
         current_custodian: custodian.as_ref().map(ToString::to_string),
-        required_signers: RequiredSigners::new(&execution_message, &[new_authority_signing_pubkey]),
-        execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+        required_signers: RequiredSigners::new(&message, &[new_authority_signing_pubkey]),
+        message: BASE64_STANDARD.encode(message.serialize()),
     })
 }
 
@@ -254,7 +254,7 @@ pub struct StakeMigrationOutput {
     pub current_custodian: Option<String>,
     #[serde(flatten)]
     pub required_signers: RequiredSigners,
-    pub execution_message: String,
+    pub message: String,
 }
 
 impl fmt::Display for StakeMigrationOutput {
@@ -272,6 +272,6 @@ impl fmt::Display for StakeMigrationOutput {
         writeln!(f)?;
         writeln!(f, "{}", self.required_signers)?;
         writeln!(f)?;
-        write!(f, "Execution message (base64):\n{}", self.execution_message)
+        write!(f, "Message (base64):\n{}", self.message)
     }
 }

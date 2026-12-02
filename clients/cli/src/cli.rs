@@ -93,7 +93,7 @@ pub(crate) struct ClientArgs {
 pub(crate) enum Command {
     /// Derive and print a programmatic signer PDA from an authority address.
     Address(AddressCommand),
-    /// Build execution messages moving accounts to a programmatic signer.
+    /// Build v1 messages moving accounts to a programmatic signer.
     Migrate(MigrateCommand),
     /// Manage nonce accounts used by programmatic signer transactions.
     Nonce(NonceCommand),

@@ -5,9 +5,8 @@ use {
             helpers::{TestEnv, run_psigner},
         },
         migration::{
-            assert_signers, authorization, create_nonce, decode_execution_message,
-            execute_as_new_owner, keypair_file, migrate, migrate_error, migrate_with_stderr,
-            sign_as_new_owner,
+            assert_signers, authorization, create_nonce, decode_message, execute_as_new_owner,
+            keypair_file, migrate, migrate_error, migrate_with_stderr, sign_as_new_owner,
         },
     },
     solana_address::Address,
@@ -103,7 +102,7 @@ async fn execute_migration(
 ) {
     execute_as_new_owner(
         env,
-        &migration.execution_message,
+        &migration.message,
         nonce_account,
         new_owner,
         other_authorities,
@@ -142,7 +141,7 @@ pub async fn migrates_stake_to_new_owner(env: &TestEnv) {
     );
     // The new authority's programmatic signer stands in as the fee payer, and `transaction sign`
     // sets the lifetime.
-    let message = decode_execution_message(&migration.execution_message);
+    let message = decode_message(&migration.message);
     assert_eq!(message.account_keys[0], new_owner_programmatic_signer);
     assert_eq!(message.lifetime_specifier, Hash::default());
 
@@ -175,14 +174,7 @@ pub async fn dry_runs_stake_migration(env: &TestEnv) {
     .await;
     let nonce_account = create_nonce(env, &new_owner.pubkey());
     let migration = migrate_stake(env, &stake, Some(&new_owner.pubkey()), &[]);
-    let signed = sign_as_new_owner(
-        env,
-        &migration.execution_message,
-        &nonce_account,
-        &new_owner,
-        &[],
-    )
-    .await;
+    let signed = sign_as_new_owner(env, &migration.message, &nonce_account, &new_owner, &[]).await;
 
     // The old owner is a forwarded signer, but the dry run does not need it.
     let output = run_psigner(&signed.submit_args(env, &["--output", "json-compact", "--dry-run"]));
