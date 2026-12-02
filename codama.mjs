@@ -1,94 +1,90 @@
 import {
     argumentValueNode,
+    arrayTypeNode,
     assertIsNode,
+    definedTypeLinkNode,
     instructionAccountDisplayNode,
     instructionRemainingAccountsNode,
+    numberTypeNode,
+    prefixedCountNode,
+    programNode,
+    publicKeyTypeNode,
+    remainderCountNode,
     resolverValueNode,
+    rootNode,
     rootNodeVisitor,
 } from 'codama';
-import { writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
+// Adds `accountKeys` to `getExecuteInstruction` for the account resolver without serializing it into instruction data
+const accountKeysArgument = {
+    docs: ["One address for each key in the signed v1 message's account-key list, in message header order."],
+    type: arrayTypeNode(publicKeyTypeNode(), remainderCountNode()),
+};
+
+// Wires up the JS account resolver in clients/js/src/hooked/resolvers.ts (not expressible in codama-macros)
 const executeRemainingAccounts = instructionRemainingAccountsNode(
     resolverValueNode('resolveExecutionMessageAccounts', {
-        dependsOn: [argumentValueNode('message')],
-        docs: "Preserves each execution message account's signer and writable role.",
+        dependsOn: [
+            argumentValueNode('header'),
+            argumentValueNode('instructions'),
+            argumentValueNode('accountKeys'),
+            argumentValueNode('relaySigners'),
+        ],
+        docs: "Preserves each signed message account's writable role and marks listed relay signers as transaction signers.",
     }),
     {
         display: instructionAccountDisplayNode({ label: 'Execution message accounts' }),
-        docs: "One account for each key in the execution message's static account-key list, in the same order.",
+        docs: "One account for each key in the signed v1 message's static account-key list, in the same order.",
         isOptional: false,
         isSigner: 'either',
     },
 );
 
-const submitRemainingAccounts = instructionRemainingAccountsNode(
-    resolverValueNode('resolveAuthorizationMessageAccounts', {
-        dependsOn: [argumentValueNode('message')],
-        docs: "Preserves each authorization message account's writable role without marking it as a relay transaction signer.",
-    }),
-    {
-        display: instructionAccountDisplayNode({
-            label: 'Authorization message accounts',
-        }),
-        docs: "One account for each key in the authorization message's static account-key list, in the same order.",
-        isOptional: false,
-        isSigner: false,
-    },
+// Replaces core's generic raw-bytes signatures arg with the concrete Ed25519 Vec<AuthoritySignature>
+const signaturesArgType = arrayTypeNode(
+    definedTypeLinkNode('authoritySignature'),
+    prefixedCountNode(numberTypeNode('u8')),
 );
 
-const addRemainingAccounts = remainingAccounts => node => {
-    assertIsNode(node, 'instructionNode');
-    return { ...node, remainingAccounts: [remainingAccounts] };
-};
+const MERGED_FIELDS = ['accounts', 'constants', 'definedTypes', 'docs', 'errors', 'events', 'instructions', 'pdas'];
 
-// Writes one IDL per program, e.g. for uploading to the Program Metadata program.
-export const writeProgramIdlsVisitor = paths =>
+// codama-rs scans one crate at a time, so merge shared core/ definitions into the ed25519 program IDL
+export const mergeCoreIdlVisitor = coreIdlPath =>
     rootNodeVisitor(root => {
-        const programs = [root.program, ...root.additionalPrograms];
-        for (const [name, path] of Object.entries(paths)) {
-            const program = programs.find(p => p.name === name);
-            if (!program) throw new Error(`Program "${name}" not found in IDL`);
-            writeFileSync(path, JSON.stringify({ ...root, program, additionalPrograms: [] }, null, 2));
-        }
+        const core = JSON.parse(readFileSync(new URL(coreIdlPath, import.meta.url), 'utf8'));
+        assertIsNode(core, 'rootNode');
+        const merged = Object.fromEntries(
+            MERGED_FIELDS.map(field => [field, [...(core.program[field] ?? []), ...(root.program[field] ?? [])]]),
+        );
+        return rootNode(programNode({ ...root.program, ...merged }), root.additionalPrograms);
     });
 
 export default {
-    idl: 'target/codama-idl/signer-interface.json',
-    additionalIdls: [
-        'target/codama-idl/executor-interface.json',
-        'target/codama-idl/nonce-interface.json',
-    ],
+    idl: 'target/codama-idl/ed25519-interface.json',
     before: [
         {
-            from: 'codama#bottomUpTransformerVisitor',
+            from: './codama.mjs#mergeCoreIdlVisitor',
+            args: ['target/codama-idl/core.json'],
+        },
+        {
+            from: 'codama#updateInstructionsVisitor',
             args: [
-                [
-                    {
-                        select: '[programNode]messageExecutor.[instructionNode]execute',
-                        transform: addRemainingAccounts(executeRemainingAccounts),
+                {
+                    execute: {
+                        arguments: {
+                            accountKeys: accountKeysArgument,
+                            signatures: { type: signaturesArgType },
+                        },
+                        remainingAccounts: [executeRemainingAccounts],
                     },
-                    {
-                        select: '[programNode]ed25519Signer.[instructionNode]submit',
-                        transform: addRemainingAccounts(submitRemainingAccounts),
-                    },
-                ],
+                },
             ],
         },
+        { from: 'codama#setFixedAccountSizesVisitor' },
     ],
     scripts: {
-        idl: [
-            { from: '@codama/renderers-core#writeIdlVisitor', args: ['idl.json'] },
-            {
-                from: './codama.mjs#writeProgramIdlsVisitor',
-                args: [
-                    {
-                        ed25519Signer: 'signer/idl.json',
-                        messageExecutor: 'executor/idl.json',
-                        nonce: 'nonce/idl.json',
-                    },
-                ],
-            },
-        ],
+        idl: { from: '@codama/renderers-core#writeIdlVisitor', args: ['idl.json'] },
         js: {
             from: '@codama/renderers-js',
             args: [
