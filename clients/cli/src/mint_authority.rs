@@ -1,7 +1,7 @@
 //! The authorities of a Token or Token-2022 mint, including those of Token-2022 extensions.
 
 use {
-    anyhow::Result,
+    anyhow::{Context, Result},
     clap::ValueEnum,
     solana_address::Address,
     spl_token_2022_interface::{
@@ -50,27 +50,11 @@ pub(crate) enum AuthorityType {
 }
 
 impl AuthorityType {
+    /// The name of this authority type, as accepted by `--authority-type`.
     pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Mint => "mint",
-            Self::Freeze => "freeze",
-            Self::TransferFeeConfig => "transfer-fee-config",
-            Self::WithheldWithdraw => "withheld-withdraw",
-            Self::CloseMint => "close-mint",
-            Self::InterestRate => "interest-rate",
-            Self::PermanentDelegate => "permanent-delegate",
-            Self::ConfidentialTransferMint => "confidential-transfer-mint",
-            Self::TransferHookProgramId => "transfer-hook-program-id",
-            Self::ConfidentialTransferFeeConfig => "confidential-transfer-fee-config",
-            Self::MetadataPointer => "metadata-pointer",
-            Self::GroupPointer => "group-pointer",
-            Self::GroupMemberPointer => "group-member-pointer",
-            Self::ScaledUiAmount => "scaled-ui-amount",
-            Self::Pause => "pause",
-            Self::PermissionedBurn => "permissioned-burn",
-            Self::MetadataUpdate => "metadata-update",
-            Self::GroupUpdate => "group-update",
-        }
+        self.to_possible_value()
+            .expect("no AuthorityType variant is skipped")
+            .get_name()
     }
 
     /// The Token-2022 extension holding this authority. `None` for the mint and freeze
@@ -129,47 +113,207 @@ impl AuthorityType {
 
 /// Every authority a mint has, keyed by type: its mint and freeze authorities, and the
 /// authorities of its Token-2022 extensions. An authority is `None` if it is not set. Authorities
-/// of extensions the mint lacks are left out. Works for both Token and Token-2022 mints.
+/// of extensions the mint lacks are left out. Works for both Token and Token-2022 mints. Fails if
+/// the data is not a mint or any of its extensions is malformed.
 pub(crate) fn authorities(data: &[u8]) -> Result<BTreeMap<AuthorityType, Option<Address>>> {
     let state = StateWithExtensions::<Mint>::unpack(data)?;
-    // A missing or malformed extension has no authorities.
-    macro_rules! get {
-        ($extension:ty) => {
-            state.get_extension::<$extension>().ok()
+    let mut authorities = BTreeMap::from([
+        (AuthorityType::Mint, state.base.mint_authority.into()),
+        (AuthorityType::Freeze, state.base.freeze_authority.into()),
+    ]);
+    // Only read extensions the mint has: Token-2022 can't tell a missing extension from a
+    // malformed one when reading it.
+    let extension_types = state
+        .get_extension_types()
+        .context("malformed mint extensions")?;
+    for extension_type in extension_types {
+        let extension_authorities = || -> Result<Vec<(AuthorityType, Option<Address>)>> {
+            Ok(match extension_type {
+                ExtensionType::TransferFeeConfig => {
+                    let extension = state.get_extension::<TransferFeeConfig>()?;
+                    vec![
+                        (
+                            AuthorityType::TransferFeeConfig,
+                            extension.transfer_fee_config_authority.into(),
+                        ),
+                        (
+                            AuthorityType::WithheldWithdraw,
+                            extension.withdraw_withheld_authority.into(),
+                        ),
+                    ]
+                }
+                ExtensionType::MintCloseAuthority => vec![(
+                    AuthorityType::CloseMint,
+                    state
+                        .get_extension::<MintCloseAuthority>()?
+                        .close_authority
+                        .into(),
+                )],
+                ExtensionType::InterestBearingConfig => vec![(
+                    AuthorityType::InterestRate,
+                    state
+                        .get_extension::<InterestBearingConfig>()?
+                        .rate_authority
+                        .into(),
+                )],
+                ExtensionType::PermanentDelegate => vec![(
+                    AuthorityType::PermanentDelegate,
+                    state.get_extension::<PermanentDelegate>()?.delegate.into(),
+                )],
+                ExtensionType::ConfidentialTransferMint => vec![(
+                    AuthorityType::ConfidentialTransferMint,
+                    state
+                        .get_extension::<ConfidentialTransferMint>()?
+                        .authority
+                        .into(),
+                )],
+                ExtensionType::TransferHook => vec![(
+                    AuthorityType::TransferHookProgramId,
+                    state.get_extension::<TransferHook>()?.authority.into(),
+                )],
+                ExtensionType::ConfidentialTransferFeeConfig => vec![(
+                    AuthorityType::ConfidentialTransferFeeConfig,
+                    state
+                        .get_extension::<ConfidentialTransferFeeConfig>()?
+                        .authority
+                        .into(),
+                )],
+                ExtensionType::MetadataPointer => vec![(
+                    AuthorityType::MetadataPointer,
+                    state.get_extension::<MetadataPointer>()?.authority.into(),
+                )],
+                ExtensionType::GroupPointer => vec![(
+                    AuthorityType::GroupPointer,
+                    state.get_extension::<GroupPointer>()?.authority.into(),
+                )],
+                ExtensionType::GroupMemberPointer => vec![(
+                    AuthorityType::GroupMemberPointer,
+                    state
+                        .get_extension::<GroupMemberPointer>()?
+                        .authority
+                        .into(),
+                )],
+                ExtensionType::ScaledUiAmount => vec![(
+                    AuthorityType::ScaledUiAmount,
+                    state
+                        .get_extension::<ScaledUiAmountConfig>()?
+                        .authority
+                        .into(),
+                )],
+                ExtensionType::Pausable => vec![(
+                    AuthorityType::Pause,
+                    state.get_extension::<PausableConfig>()?.authority.into(),
+                )],
+                ExtensionType::PermissionedBurn => vec![(
+                    AuthorityType::PermissionedBurn,
+                    state
+                        .get_extension::<PermissionedBurnConfig>()?
+                        .authority
+                        .into(),
+                )],
+                ExtensionType::TokenMetadata => vec![(
+                    AuthorityType::MetadataUpdate,
+                    state
+                        .get_variable_len_extension::<TokenMetadata>()?
+                        .update_authority
+                        .into(),
+                )],
+                ExtensionType::TokenGroup => vec![(
+                    AuthorityType::GroupUpdate,
+                    state.get_extension::<TokenGroup>()?.update_authority.into(),
+                )],
+                // Extensions without an authority.
+                _ => vec![],
+            })
         };
+        authorities.extend(
+            extension_authorities()
+                .with_context(|| format!("malformed {extension_type:?} extension"))?,
+        );
     }
-    let transfer_fee = get!(TransferFeeConfig);
-    let metadata = state.get_variable_len_extension::<TokenMetadata>().ok();
-    Ok(AuthorityType::value_variants()
-        .iter()
-        .filter_map(|role| {
-            let authority = match role {
-                AuthorityType::Mint => state.base.mint_authority.into(),
-                AuthorityType::Freeze => state.base.freeze_authority.into(),
-                AuthorityType::TransferFeeConfig => {
-                    transfer_fee?.transfer_fee_config_authority.into()
-                }
-                AuthorityType::WithheldWithdraw => transfer_fee?.withdraw_withheld_authority.into(),
-                AuthorityType::CloseMint => get!(MintCloseAuthority)?.close_authority.into(),
-                AuthorityType::InterestRate => get!(InterestBearingConfig)?.rate_authority.into(),
-                AuthorityType::PermanentDelegate => get!(PermanentDelegate)?.delegate.into(),
-                AuthorityType::ConfidentialTransferMint => {
-                    get!(ConfidentialTransferMint)?.authority.into()
-                }
-                AuthorityType::TransferHookProgramId => get!(TransferHook)?.authority.into(),
-                AuthorityType::ConfidentialTransferFeeConfig => {
-                    get!(ConfidentialTransferFeeConfig)?.authority.into()
-                }
-                AuthorityType::MetadataPointer => get!(MetadataPointer)?.authority.into(),
-                AuthorityType::GroupPointer => get!(GroupPointer)?.authority.into(),
-                AuthorityType::GroupMemberPointer => get!(GroupMemberPointer)?.authority.into(),
-                AuthorityType::ScaledUiAmount => get!(ScaledUiAmountConfig)?.authority.into(),
-                AuthorityType::Pause => get!(PausableConfig)?.authority.into(),
-                AuthorityType::PermissionedBurn => get!(PermissionedBurnConfig)?.authority.into(),
-                AuthorityType::MetadataUpdate => metadata.as_ref()?.update_authority.into(),
-                AuthorityType::GroupUpdate => get!(TokenGroup)?.update_authority.into(),
-            };
-            Some((*role, authority))
-        })
-        .collect())
+    Ok(authorities)
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        spl_token_2022_interface::extension::{BaseStateWithExtensionsMut, StateWithExtensionsMut},
+    };
+
+    const MINT_AUTHORITY: Address = Address::new_from_array([1; 32]);
+    const CLOSE_AUTHORITY: Address = Address::new_from_array([2; 32]);
+
+    /// A Token-2022 mint whose only extension is a `MintCloseAuthority` held by `CLOSE_AUTHORITY`.
+    fn mint_with_close_authority() -> Vec<u8> {
+        let mut data = vec![
+            0;
+            ExtensionType::try_calculate_account_len::<Mint>(&[
+                ExtensionType::MintCloseAuthority
+            ])
+            .unwrap()
+        ];
+        let mut state = StateWithExtensionsMut::<Mint>::unpack_uninitialized(&mut data).unwrap();
+        state.base = Mint {
+            mint_authority: Some(MINT_AUTHORITY).into(),
+            is_initialized: true,
+            ..Mint::default()
+        };
+        state.pack_base();
+        state.init_account_type().unwrap();
+        state
+            .init_extension::<MintCloseAuthority>(true)
+            .unwrap()
+            .close_authority = Some(CLOSE_AUTHORITY).try_into().unwrap();
+        data
+    }
+
+    #[test]
+    fn reads_present_extension_authorities() {
+        let authorities = authorities(&mint_with_close_authority()).unwrap();
+        assert_eq!(
+            authorities,
+            BTreeMap::from([
+                (AuthorityType::Mint, Some(MINT_AUTHORITY)),
+                (AuthorityType::Freeze, None),
+                (AuthorityType::CloseMint, Some(CLOSE_AUTHORITY)),
+            ])
+        );
+    }
+
+    /// Offset of the first TLV entry's length: after the mint padded to a token account's length
+    /// (165), the account type byte, and the 2-byte extension type.
+    const LENGTH_OFFSET: usize = 165 + 1 + 2;
+
+    #[test]
+    fn rejects_malformed_extension_layout() {
+        let mut data = mint_with_close_authority();
+        // The next TLV entry would start inside the close authority's value.
+        data[LENGTH_OFFSET..LENGTH_OFFSET + 2].copy_from_slice(&1u16.to_le_bytes());
+        let error = authorities(&data).unwrap_err();
+        assert!(
+            error.to_string().contains("malformed mint extensions"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_extension() {
+        let mut data = mint_with_close_authority();
+        // A well-formed layout, but the `MintCloseAuthority` value is empty.
+        data[LENGTH_OFFSET..LENGTH_OFFSET + 2].copy_from_slice(&0u16.to_le_bytes());
+        data[LENGTH_OFFSET + 2..].fill(0);
+        let error = authorities(&data).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("malformed MintCloseAuthority extension"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_non_mint() {
+        assert!(authorities(&[0; 10]).is_err());
+    }
 }

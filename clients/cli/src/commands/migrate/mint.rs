@@ -51,7 +51,7 @@ pub(super) async fn run(
     let account = client.token_program_account(&command.mint, "mint").await?;
     let token_program = account.owner;
     let authorities = authorities(&account.data)
-        .with_context(|| format!("account {} is not a mint", command.mint))?;
+        .with_context(|| format!("failed to read mint {}", command.mint))?;
 
     // An unset authority can never be set again, so there is nothing to move.
     let (roles, unset): (Vec<_>, Vec<_>) = if command.authority_types.is_empty() {
