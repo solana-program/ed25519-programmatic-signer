@@ -4,7 +4,7 @@ use {
         cli::keypair_source_parser, client::Client,
         commands::transaction::v1_transaction::ComputeBudget, output::OutputFormat,
     },
-    anyhow::{Context, Result, bail},
+    anyhow::{Context, Result, bail, ensure},
     clap::Args,
     serde::{Deserialize, Serialize},
     solana_address::Address,
@@ -12,8 +12,10 @@ use {
     solana_keypair::Keypair,
     solana_native_token::Sol,
     solana_signer::Signer,
-    spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_nonce_interface::state::Nonce,
+    solana_system_interface::instruction::create_account,
+    spl_programmatic_signer_core::{
+        instruction::initialize_nonce, pda::ProgrammaticSigner, state::Nonce,
+    },
     std::fmt,
 };
 
@@ -65,7 +67,15 @@ pub(super) async fn run(
     let nonce_authority = match (command.nonce_authority, command.cold_authority) {
         (Some(nonce_authority), None) => nonce_authority,
         (None, Some(cold_authority)) => {
-            ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), &cold_authority)
+            ensure!(
+                cold_authority.is_on_curve(),
+                "cold authority {cold_authority} is not an on-curve address. Pass the authority \
+                 pubkey, not its programmatic signer"
+            );
+            ProgrammaticSigner::derive_address(
+                &spl_ed25519_programmatic_signer_interface::id(),
+                &cold_authority,
+            )
         }
         _ => unreachable!("clap enforces exactly one nonce authority source"),
     };
@@ -74,12 +84,20 @@ pub(super) async fn run(
         .minimum_balance_for_rent_exemption(Nonce::LEN)
         .await?;
 
-    let instructions = spl_nonce_client::instruction::create_account(
-        &fee_payer_address,
-        &nonce_account,
-        &nonce_authority,
-        rent_lamports,
-    );
+    let instructions = [
+        create_account(
+            &fee_payer_address,
+            &nonce_account,
+            rent_lamports,
+            Nonce::LEN as u64,
+            &spl_ed25519_programmatic_signer_interface::id(),
+        ),
+        initialize_nonce(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            &nonce_account,
+            &nonce_authority,
+        ),
+    ];
     let signature = send_transaction_with_fee_payer(
         client,
         fee_payer.as_ref(),

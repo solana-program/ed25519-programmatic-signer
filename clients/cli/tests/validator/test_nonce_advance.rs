@@ -7,7 +7,7 @@ use {
     solana_keypair::{Keypair, write_keypair_file},
     solana_signer::Signer,
     spl_programmatic_signer_cli::{
-        NonceAdvanceAuthorizationOutput, NonceAdvanceOutput, NonceCreateOutput, NonceShowOutput,
+        NonceAdvanceExecutionOutput, NonceAdvanceOutput, NonceCreateOutput, NonceShowOutput,
     },
     tempfile::NamedTempFile,
 };
@@ -90,7 +90,7 @@ pub async fn advances_nonce_with_cold_authority(env: &TestEnv) {
     let create = create_nonce(env, "--cold-authority", &env.payer_address);
     advance_nonce(env, &create, None);
 
-    // An unfunded cold authority signs only the authorization message.
+    // An unfunded cold authority signs only the execution message.
     let cold_authority = Keypair::new();
     let cold_authority_file = NamedTempFile::new().unwrap();
     write_keypair_file(&cold_authority, &cold_authority_file).unwrap();
@@ -106,27 +106,54 @@ pub async fn advances_nonce_with_cold_authority(env: &TestEnv) {
     );
 }
 
+pub async fn prints_execution_message_for_external_cold_authority(env: &TestEnv) {
+    let cold_authority = Keypair::new().pubkey().to_string();
+    let create = create_nonce(env, "--cold-authority", &cold_authority);
+    let salt = Keypair::new().pubkey().to_string();
+    let other_salt = Keypair::new().pubkey().to_string();
+    let dump = |salt: &str| {
+        let dump = run_psigner(&advance_args(
+            env,
+            &create.nonce_account,
+            &["--nonce-authority", &cold_authority, "--salt", salt],
+        ));
+        serde_json::from_slice::<NonceAdvanceExecutionOutput>(&dump.stdout).unwrap()
+    };
+    let unsigned = dump(&salt);
+    // A fixed salt builds the same execution message, and so the same next nonce value.
+    assert_eq!(unsigned, dump(&salt));
+    // A different salt builds a different execution message and a different next nonce.
+    let other = dump(&other_salt);
+    assert_ne!(other.execution_message, unsigned.execution_message);
+    assert_ne!(other.next_nonce, unsigned.next_nonce);
+    assert_eq!(unsigned.nonce_account, create.nonce_account);
+    assert_eq!(unsigned.current_nonce, create.nonce);
+    assert_eq!(unsigned.signer, cold_authority);
+    // Printing the message signs and submits nothing.
+    assert_eq!(show_nonce(env, &create.nonce_account).nonce, create.nonce);
+}
+
 pub async fn advances_nonce_with_external_cold_authority(env: &TestEnv) {
     let cold_authority = Keypair::new();
     let cold_authority_address = cold_authority.pubkey().to_string();
     let create = create_nonce(env, "--cold-authority", &cold_authority_address);
     let salt = Keypair::new().pubkey().to_string();
-    let dump = || {
+    let other_salt = Keypair::new().pubkey().to_string();
+    let dump = |salt: &str| {
         let dump = run_psigner(&advance_args(
             env,
             &create.nonce_account,
-            &[
-                "--nonce-authority",
-                &cold_authority_address,
-                "--salt",
-                &salt,
-            ],
+            &["--nonce-authority", &cold_authority_address, "--salt", salt],
         ));
-        serde_json::from_slice::<NonceAdvanceAuthorizationOutput>(&dump.stdout).unwrap()
+        serde_json::from_slice::<NonceAdvanceExecutionOutput>(&dump.stdout).unwrap()
     };
-    let unsigned = dump();
-    // A fixed salt builds the same authorization message, and so the same next nonce value.
-    assert_eq!(unsigned, dump());
+    let unsigned = dump(&salt);
+    // A fixed salt builds the same execution message, and so the same next nonce value.
+    assert_eq!(unsigned, dump(&salt));
+    // A different salt builds a different execution message and a different next nonce.
+    let other = dump(&other_salt);
+    assert_ne!(other.execution_message, unsigned.execution_message);
+    assert_ne!(other.next_nonce, unsigned.next_nonce);
     assert_eq!(unsigned.nonce_account, create.nonce_account);
     assert_eq!(unsigned.current_nonce, create.nonce);
     assert_eq!(unsigned.signer, cold_authority_address);
@@ -135,9 +162,9 @@ pub async fn advances_nonce_with_external_cold_authority(env: &TestEnv) {
 
     // The external signer, e.g. an HSM, signs the decoded message bytes as-is, and the
     // signature goes through the usual submit flow.
-    let authorization_message = &unsigned.authorization_message;
+    let execution_message = &unsigned.execution_message;
     let signature =
-        cold_authority.sign_message(&BASE64_STANDARD.decode(authorization_message).unwrap());
+        cold_authority.sign_message(&BASE64_STANDARD.decode(execution_message).unwrap());
     run_psigner(&[
         "-C",
         &env.config_file_path,
@@ -145,9 +172,9 @@ pub async fn advances_nonce_with_external_cold_authority(env: &TestEnv) {
         "json-compact",
         "transaction",
         "submit",
-        "--authorization-message",
-        authorization_message,
-        "--signer",
+        "--execution-message",
+        execution_message,
+        "--signature",
         &format!("{cold_authority_address}={signature}"),
     ]);
     assert_eq!(
@@ -212,7 +239,7 @@ pub async fn advances_nonce_with_compute_budget_flags(env: &TestEnv) {
     assert_fee(&landed, 450);
 }
 
-/// An authority given as an address only prints the authorization message, so `nonce advance`
+/// An authority given as an address only prints the execution message, so `nonce advance`
 /// rejects the compute budget options. `transaction submit` sends the relay transaction instead.
 pub async fn rejects_advance_compute_budget_flags_for_address_authority(env: &TestEnv) {
     let cold_authority = Keypair::new().pubkey().to_string();
@@ -236,7 +263,7 @@ pub async fn rejects_advance_compute_budget_flags_for_address_authority(env: &Te
         stderr.contains(
             "--with-compute-unit-limit, --with-loaded-accounts-data-size-limit and \
              --with-priority-fee have no effect here: an authority given as an address only \
-             prints the authorization message"
+             prints the execution message"
         ),
         "{stderr}"
     );

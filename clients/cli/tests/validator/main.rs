@@ -56,10 +56,13 @@ use {
         test_nonce_advance::{
             advances_nonce_with_cold_authority, advances_nonce_with_compute_budget_flags,
             advances_nonce_with_external_cold_authority, advances_nonce_with_plain_key_authority,
+            prints_execution_message_for_external_cold_authority as prints_advance_execution_message_for_external_cold_authority,
             rejects_advance_compute_budget_flags_for_address_authority,
             rejects_offline_plain_key_authority, rejects_unrelated_nonce_authority,
         },
         test_nonce_withdraw::{
+            exact_numeric_withdraw_stays_capped_when_dusted,
+            prints_execution_message_for_external_cold_authority as prints_withdraw_execution_message_for_external_cold_authority,
             recovers_uninitialized_nonce_account, rejects_invalid_withdrawals,
             rejects_withdraw_compute_budget_flags_for_address_authority,
             withdraws_with_cold_authority, withdraws_with_compute_budget_flags,
@@ -139,52 +142,67 @@ fn main() -> ExitCode {
     let env = Arc::new(runtime.block_on(setup_test_env()));
     let runtime_handle = runtime.handle().clone();
     let tests = vec![
-        ignored_async_trial!(creates_and_shows_nonce_account, env, runtime_handle),
-        ignored_async_trial!(
+        async_trial!(creates_and_shows_nonce_account, env, runtime_handle),
+        async_trial!(
             creates_nonce_account_with_compute_budget_flags,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             creates_nonce_account_with_generated_keypair,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             creates_nonce_account_with_cold_authority,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(advances_nonce_with_plain_key_authority, env, runtime_handle),
-        ignored_async_trial!(advances_nonce_with_cold_authority, env, runtime_handle),
+        async_trial!(advances_nonce_with_plain_key_authority, env, runtime_handle),
+        async_trial!(advances_nonce_with_cold_authority, env, runtime_handle),
+        async_trial!(
+            prints_advance_execution_message_for_external_cold_authority,
+            env,
+            runtime_handle
+        ),
         ignored_async_trial!(
             advances_nonce_with_external_cold_authority,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(rejects_offline_plain_key_authority, env, runtime_handle),
-        ignored_async_trial!(rejects_unrelated_nonce_authority, env, runtime_handle),
-        ignored_async_trial!(
+        async_trial!(rejects_offline_plain_key_authority, env, runtime_handle),
+        async_trial!(rejects_unrelated_nonce_authority, env, runtime_handle),
+        async_trial!(
             advances_nonce_with_compute_budget_flags,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             rejects_advance_compute_budget_flags_for_address_authority,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(withdraws_with_plain_key_authority, env, runtime_handle),
-        ignored_async_trial!(withdraws_with_cold_authority, env, runtime_handle),
+        async_trial!(withdraws_with_plain_key_authority, env, runtime_handle),
+        async_trial!(withdraws_with_cold_authority, env, runtime_handle),
+        async_trial!(
+            prints_withdraw_execution_message_for_external_cold_authority,
+            env,
+            runtime_handle
+        ),
         ignored_async_trial!(withdraws_with_external_cold_authority, env, runtime_handle),
-        ignored_async_trial!(rejects_invalid_withdrawals, env, runtime_handle),
-        ignored_async_trial!(withdraws_with_compute_budget_flags, env, runtime_handle),
         ignored_async_trial!(
+            exact_numeric_withdraw_stays_capped_when_dusted,
+            env,
+            runtime_handle
+        ),
+        async_trial!(rejects_invalid_withdrawals, env, runtime_handle),
+        async_trial!(withdraws_with_compute_budget_flags, env, runtime_handle),
+        async_trial!(
             rejects_withdraw_compute_budget_flags_for_address_authority,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(recovers_uninitialized_nonce_account, env, runtime_handle),
+        async_trial!(recovers_uninitialized_nonce_account, env, runtime_handle),
         ignored_async_trial!(
             submits_authority_signed_transfer_and_rejects_replay,
             env,

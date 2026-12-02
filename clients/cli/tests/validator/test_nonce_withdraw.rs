@@ -6,13 +6,14 @@ use {
     base64::{Engine, prelude::BASE64_STANDARD},
     solana_address::Address,
     solana_keypair::{Keypair, write_keypair_file},
+    solana_message::VersionedMessage,
     solana_signer::Signer,
     solana_system_interface::instruction::create_account,
     solana_transaction::Transaction,
-    spl_nonce_interface::state::Nonce,
     spl_programmatic_signer_cli::{
-        NonceCreateOutput, NonceShowOutput, NonceWithdrawAuthorizationOutput, NonceWithdrawOutput,
+        NonceCreateOutput, NonceShowOutput, NonceWithdrawExecutionOutput, NonceWithdrawOutput,
     },
+    spl_programmatic_signer_core::{instruction::Instruction, state::Nonce},
     std::str::FromStr,
     tempfile::NamedTempFile,
 };
@@ -193,7 +194,7 @@ pub async fn withdraws_with_cold_authority(env: &TestEnv) {
     let create = create_funded_nonce(env, "--cold-authority", &env.payer_address).await;
     withdraw_partial_then_all(env, &create, None, true).await;
 
-    // An unfunded cold authority signs only the authorization message.
+    // An unfunded cold authority signs only the execution message.
     let cold_authority = Keypair::new();
     let cold_authority_file = NamedTempFile::new().unwrap();
     write_keypair_file(&cold_authority, &cold_authority_file).unwrap();
@@ -212,6 +213,68 @@ pub async fn withdraws_with_cold_authority(env: &TestEnv) {
     .await;
 }
 
+fn decode_payload_instruction(unsigned: &NonceWithdrawExecutionOutput) -> Instruction<()> {
+    let bytes = BASE64_STANDARD.decode(&unsigned.execution_message).unwrap();
+    let VersionedMessage::V1(message) = wincode::deserialize::<VersionedMessage>(&bytes).unwrap()
+    else {
+        panic!("expected v1 execution message");
+    };
+    assert_eq!(message.instructions.len(), 2);
+    Instruction::<()>::try_from_bytes(&message.instructions[1].data).unwrap()
+}
+
+pub async fn prints_execution_message_for_external_cold_authority(env: &TestEnv) {
+    let cold_authority = Keypair::new().pubkey().to_string();
+    let create = create_funded_nonce(env, "--cold-authority", &cold_authority).await;
+    let destination = Keypair::new().pubkey().to_string();
+    let initial_balance = balance(env, &create.nonce_account).await;
+    let exact_sol = sol(initial_balance);
+
+    let dump = |amount| {
+        let dump = run_psigner(&withdraw_args(
+            env,
+            &create.nonce_account,
+            &destination,
+            amount,
+            &["--nonce-authority", &cold_authority],
+        ));
+        serde_json::from_slice::<NonceWithdrawExecutionOutput>(&dump.stdout).unwrap()
+    };
+
+    let partial = dump(PARTIAL_SOL);
+    assert_eq!(partial, dump(PARTIAL_SOL));
+    assert_eq!(
+        decode_payload_instruction(&partial),
+        Instruction::WithdrawNonce {
+            lamports: PARTIAL_LAMPORTS,
+        }
+    );
+    assert_eq!(partial.nonce_account, create.nonce_account);
+    assert_eq!(partial.current_nonce, create.nonce);
+    assert_eq!(partial.destination, destination);
+    assert_eq!(partial.lamports, PARTIAL_LAMPORTS);
+    assert_eq!(partial.signer, cold_authority);
+    assert!(partial.next_nonce.is_some());
+
+    // Exact numeric balance emits WithdrawNonce and still reports next_nonce in case dust arrives.
+    let exact = dump(&exact_sol);
+    assert_eq!(
+        decode_payload_instruction(&exact),
+        Instruction::WithdrawNonce {
+            lamports: initial_balance,
+        }
+    );
+    assert!(exact.next_nonce.is_some());
+
+    let all = dump("ALL");
+    assert_eq!(decode_payload_instruction(&all), Instruction::CloseNonce);
+    assert_eq!(all.lamports, initial_balance);
+    assert_eq!(all.next_nonce, None);
+
+    // Printing the messages signs and submits nothing.
+    assert_eq!(balance(env, &create.nonce_account).await, initial_balance);
+}
+
 pub async fn withdraws_with_external_cold_authority(env: &TestEnv) {
     let cold_authority = Keypair::new();
     let cold_authority_address = cold_authority.pubkey().to_string();
@@ -227,16 +290,13 @@ pub async fn withdraws_with_external_cold_authority(env: &TestEnv) {
             amount,
             &["--nonce-authority", &cold_authority_address],
         ));
-        serde_json::from_slice::<NonceWithdrawAuthorizationOutput>(&dump.stdout).unwrap()
+        serde_json::from_slice::<NonceWithdrawExecutionOutput>(&dump.stdout).unwrap()
     };
     // The external signer, e.g. an HSM, signs the decoded message bytes as-is, and the
     // signature goes through the usual submit flow.
-    let submit = |unsigned: &NonceWithdrawAuthorizationOutput| {
-        let signature = cold_authority.sign_message(
-            &BASE64_STANDARD
-                .decode(&unsigned.authorization_message)
-                .unwrap(),
-        );
+    let submit = |unsigned: &NonceWithdrawExecutionOutput| {
+        let signature = cold_authority
+            .sign_message(&BASE64_STANDARD.decode(&unsigned.execution_message).unwrap());
         run_psigner(&[
             "-C",
             &env.config_file_path,
@@ -244,16 +304,22 @@ pub async fn withdraws_with_external_cold_authority(env: &TestEnv) {
             "json-compact",
             "transaction",
             "submit",
-            "--authorization-message",
-            &unsigned.authorization_message,
-            "--signer",
+            "--execution-message",
+            &unsigned.execution_message,
+            "--signature",
             &format!("{cold_authority_address}={signature}"),
         ]);
     };
 
     let partial = dump(PARTIAL_SOL);
-    // The authorization message depends only on the arguments and the current nonce.
+    // The execution message depends only on the arguments and the current nonce.
     assert_eq!(partial, dump(PARTIAL_SOL));
+    assert_eq!(
+        decode_payload_instruction(&partial),
+        Instruction::WithdrawNonce {
+            lamports: PARTIAL_LAMPORTS,
+        }
+    );
     assert_eq!(partial.nonce_account, create.nonce_account);
     assert_eq!(partial.current_nonce, create.nonce);
     assert_eq!(partial.destination, destination);
@@ -269,15 +335,78 @@ pub async fn withdraws_with_external_cold_authority(env: &TestEnv) {
     assert_eq!(balance(env, &destination).await, PARTIAL_LAMPORTS);
 
     let all = dump("ALL");
+    assert_eq!(decode_payload_instruction(&all), Instruction::CloseNonce);
     assert_eq!(all.current_nonce, partial.next_nonce.unwrap());
     assert_eq!(
         all.lamports,
         initial_balance.checked_sub(PARTIAL_LAMPORTS).unwrap()
     );
     assert_eq!(all.next_nonce, None);
+    // Extra lamports sent after signing are still swept by `CloseNonce`.
+    let nonce_pubkey = Address::from_str(&create.nonce_account).unwrap();
+    fund(env, &[nonce_pubkey]).await;
+    let dusted_balance = balance(env, &create.nonce_account).await;
     submit(&all);
     assert_closed(env, &create.nonce_account).await;
+    assert_eq!(
+        balance(env, &destination).await,
+        PARTIAL_LAMPORTS.checked_add(dusted_balance).unwrap()
+    );
+}
+
+/// An exact numeric amount equal to the current balance still emits `WithdrawNonce` rather than
+/// `CloseNonce`, so extra lamports sent after signing stay in the nonce account instead of being
+/// swept.
+pub async fn exact_numeric_withdraw_stays_capped_when_dusted(env: &TestEnv) {
+    let cold_authority = Keypair::new();
+    let cold_authority_address = cold_authority.pubkey().to_string();
+    let create = create_funded_nonce(env, "--cold-authority", &cold_authority_address).await;
+    let destination = Keypair::new().pubkey().to_string();
+    let initial_balance = balance(env, &create.nonce_account).await;
+    let exact_sol = sol(initial_balance);
+
+    let dump = run_psigner(&withdraw_args(
+        env,
+        &create.nonce_account,
+        &destination,
+        &exact_sol,
+        &["--nonce-authority", &cold_authority_address],
+    ));
+    let unsigned: NonceWithdrawExecutionOutput = serde_json::from_slice(&dump.stdout).unwrap();
+    assert!(unsigned.next_nonce.is_some());
+    assert_eq!(
+        decode_payload_instruction(&unsigned),
+        Instruction::WithdrawNonce {
+            lamports: initial_balance,
+        }
+    );
+    let message_bytes = BASE64_STANDARD.decode(&unsigned.execution_message).unwrap();
+
+    // Dust the nonce account after signing with enough SOL to keep it rent-exempt.
+    let nonce_pubkey = Address::from_str(&create.nonce_account).unwrap();
+    fund(env, &[nonce_pubkey]).await;
+    let balance_after_dust = balance(env, &create.nonce_account).await;
+    let dust_added = balance_after_dust.checked_sub(initial_balance).unwrap();
+
+    let signature = cold_authority.sign_message(&message_bytes);
+    run_psigner(&[
+        "-C",
+        &env.config_file_path,
+        "--output",
+        "json-compact",
+        "transaction",
+        "submit",
+        "--execution-message",
+        &unsigned.execution_message,
+        "--signature",
+        &format!("{cold_authority_address}={signature}"),
+    ]);
     assert_eq!(balance(env, &destination).await, initial_balance);
+    assert_eq!(balance(env, &create.nonce_account).await, dust_added);
+    assert_eq!(
+        Some(show_nonce(env, &create.nonce_account).nonce),
+        unsigned.next_nonce
+    );
 }
 
 pub async fn rejects_invalid_withdrawals(env: &TestEnv) {
@@ -366,8 +495,8 @@ pub async fn rejects_invalid_withdrawals(env: &TestEnv) {
     );
 }
 
-/// Create an account owned by the SPL Nonce program with `space` bytes of zeroed data, in a
-/// separate transaction from any `Initialize`, and return its keypair and keypair file.
+/// Create an account owned by the programmatic signer program with `space` bytes of zeroed data,
+/// in a separate transaction from any `InitializeNonce`, and return its keypair and keypair file.
 async fn create_uninitialized_nonce(env: &TestEnv, space: usize) -> (Keypair, NamedTempFile) {
     let nonce_account = Keypair::new();
     let lamports = env
@@ -381,7 +510,7 @@ async fn create_uninitialized_nonce(env: &TestEnv, space: usize) -> (Keypair, Na
             &nonce_account.pubkey(),
             lamports,
             space as u64,
-            &spl_nonce_interface::id(),
+            &spl_ed25519_programmatic_signer_interface::id(),
         )],
         Some(&env.payer.pubkey()),
         &[&env.payer, &nonce_account],
@@ -406,6 +535,8 @@ pub async fn recovers_uninitialized_nonce_account(env: &TestEnv) {
         let destination = Keypair::new().pubkey().to_string();
         let initial_balance = balance(env, &nonce_address).await;
 
+        let exact_sol = sol(initial_balance);
+
         for (amount, extra, expected) in [
             (
                 "ALL",
@@ -419,6 +550,11 @@ pub async fn recovers_uninitialized_nonce_account(env: &TestEnv) {
             ),
             (
                 PARTIAL_SOL,
+                vec!["--nonce-authority", nonce_account_path],
+                "so it can only be closed. Withdraw ALL".to_string(),
+            ),
+            (
+                exact_sol.as_str(),
                 vec!["--nonce-authority", nonce_account_path],
                 "so it can only be closed. Withdraw ALL".to_string(),
             ),
@@ -480,7 +616,7 @@ pub async fn withdraws_with_compute_budget_flags(env: &TestEnv) {
     assert_fee(&landed, 600);
 }
 
-/// An authority given as an address only prints the authorization message, so `nonce withdraw`
+/// An authority given as an address only prints the execution message, so `nonce withdraw`
 /// rejects the compute budget options. `transaction submit` sends the relay transaction instead.
 pub async fn rejects_withdraw_compute_budget_flags_for_address_authority(env: &TestEnv) {
     let destination = Keypair::new().pubkey().to_string();
@@ -507,7 +643,7 @@ pub async fn rejects_withdraw_compute_budget_flags_for_address_authority(env: &T
         stderr.contains(
             "--with-compute-unit-limit, --with-loaded-accounts-data-size-limit and \
              --with-priority-fee have no effect here: an authority given as an address only \
-             prints the authorization message"
+             prints the execution message"
         ),
         "{stderr}"
     );

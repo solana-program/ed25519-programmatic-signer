@@ -10,7 +10,7 @@ use {
 
 #[derive(Debug, Args)]
 pub(crate) struct ShowCommand {
-    /// Address of the SPL Nonce account to inspect.
+    /// Address of the nonce account to inspect.
     pub(crate) nonce_account: Address,
 }
 
@@ -26,7 +26,7 @@ pub(super) async fn run(
         authority: account.state.authority.to_string(),
         nonce: account.state.nonce.to_string(),
         lamports: account.lamports,
-        owner: spl_nonce_interface::id().to_string(),
+        owner: spl_ed25519_programmatic_signer_interface::id().to_string(),
     })
 }
 

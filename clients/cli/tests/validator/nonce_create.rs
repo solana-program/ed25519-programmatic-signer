@@ -48,13 +48,16 @@ pub async fn creates_and_shows_nonce_account(env: &TestEnv) {
     assert_eq!(show.authority, create.authority);
     assert_eq!(show.nonce, create.nonce);
     assert_eq!(show.lamports, create.lamports);
-    assert_eq!(show.owner, spl_nonce_interface::id().to_string());
+    assert_eq!(
+        show.owner,
+        spl_ed25519_programmatic_signer_interface::id().to_string()
+    );
 }
 
 pub async fn creates_nonce_account_with_generated_keypair(env: &TestEnv) {
     let authority = Keypair::new().pubkey();
-    let programmatic_signer = spl_ed25519_signer_client::ProgrammaticSigner::derive_address(
-        &spl_ed25519_signer_client::id(),
+    let programmatic_signer = spl_programmatic_signer_core::pda::ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
         &authority,
     );
     for (authority_arg, expected_authority) in [
@@ -92,7 +95,10 @@ pub async fn creates_nonce_account_with_generated_keypair(env: &TestEnv) {
         assert_eq!(show.authority, create.authority);
         assert_eq!(show.nonce, create.nonce);
         assert_eq!(show.lamports, create.lamports);
-        assert_eq!(show.owner, spl_nonce_interface::id().to_string());
+        assert_eq!(
+            show.owner,
+            spl_ed25519_programmatic_signer_interface::id().to_string()
+        );
     }
 }
 
@@ -116,14 +122,30 @@ pub async fn creates_nonce_account_with_cold_authority(env: &TestEnv) {
     ]);
     let create: NonceCreateOutput = serde_json::from_slice(&create.stdout).unwrap();
 
-    let programmatic_signer = spl_ed25519_signer_client::ProgrammaticSigner::derive_address(
-        &spl_ed25519_signer_client::id(),
+    let programmatic_signer = spl_programmatic_signer_core::pda::ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
         &cold_authority,
     );
     assert_eq!(create.nonce_account, nonce_keypair.pubkey().to_string());
     assert_eq!(create.authority, programmatic_signer.to_string());
     assert_eq!(create.lamports, env.nonce_rent_lamports);
     assert!(create.lamports > 0);
+
+    // Passing a PDA as --cold-authority is rejected so rent cannot be stranded under PDA(PDA).
+    let off_curve = crate::common::helpers::run_psigner_with_input(
+        &[
+            "-C",
+            &env.config_file_path,
+            "nonce",
+            "create",
+            "--cold-authority",
+            &programmatic_signer.to_string(),
+        ],
+        "",
+    );
+    assert!(!off_curve.status.success());
+    let stderr = String::from_utf8_lossy(&off_curve.stderr);
+    assert!(stderr.contains("is not an on-curve address"), "{stderr}");
 }
 
 /// `nonce create` sends a v1 transaction like the other commands, with its limits sized from a

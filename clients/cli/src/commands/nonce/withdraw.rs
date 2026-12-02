@@ -12,17 +12,20 @@ use {
     serde::{Deserialize, Serialize},
     solana_address::Address,
     solana_clap_v3_utils::input_parsers::signer::SignerSource,
-    solana_message::{VersionedMessage, v1},
     solana_native_token::{Sol, sol_str_to_lamports},
-    spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_message_executor_client::instruction::execute,
-    spl_nonce_interface::state::Nonce,
+    spl_ed25519_programmatic_signer_interface::signing::sign_and_execute,
+    spl_programmatic_signer_core::{
+        instruction::{close_nonce, withdraw_nonce},
+        message::execution_message as build_execution_message,
+        pda::ProgrammaticSigner,
+        state::Nonce,
+    },
     std::fmt,
 };
 
 #[derive(Debug, Args)]
 pub(crate) struct WithdrawCommand {
-    /// Address of the SPL Nonce account to withdraw from.
+    /// Address of the nonce account to withdraw from.
     nonce_account: Address,
 
     /// Account receiving the withdrawn lamports.
@@ -37,7 +40,7 @@ pub(crate) struct WithdrawCommand {
     /// The nonce authority, or the authority whose derived ProgrammaticSigner PDA is the nonce
     /// authority: a keypair file, usb:// URL, prompt:// URL, or the ASK keyword. Defaults to the
     /// configured keypair. For a PDA nonce authority, also accepts the authority's address, which
-    /// prints the authorization message for it to sign externally and pass to
+    /// prints the execution message for it to sign externally and pass to
     /// `transaction submit`. For an account that was never initialized, for example one created
     /// with the wrong size, pass the nonce account's own keypair and withdraw ALL.
     #[clap(long, value_parser = keypair_source_parser())]
@@ -89,9 +92,23 @@ pub(super) async fn run(
             Sol(lamports)
         )
     })?;
-    let closes = remaining == 0;
+    let build_withdraw = |signer: &Address| match command.amount {
+        Amount::All => close_nonce(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            signer,
+            &nonce_account,
+            &destination,
+        ),
+        Amount::Lamports(lamports) => withdraw_nonce(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            signer,
+            &nonce_account,
+            &destination,
+            lamports,
+        ),
+    };
 
-    let Ok(previous) = Nonce::view(&account.data).cloned() else {
+    let Ok(previous) = Nonce::view(&account.data) else {
         // An uninitialized account, possibly with the wrong size, can only be closed, by its own
         // keypair.
         ensure!(
@@ -100,17 +117,12 @@ pub(super) async fn run(
              withdraw from it. Pass the nonce account keypair as --nonce-authority"
         );
         ensure!(
-            closes,
+            matches!(command.amount, Amount::All),
             "nonce account {nonce_account} is not initialized, so it can only be closed. Withdraw \
              ALL"
         );
         authority.ensure_can_sign()?;
-        let withdraw = spl_nonce_client::instruction::withdraw(
-            &nonce_account,
-            &nonce_account,
-            &destination,
-            lamports,
-        );
+        let withdraw = build_withdraw(&nonce_account);
         let signature = send_transaction(
             client,
             &[withdraw],
@@ -127,7 +139,7 @@ pub(super) async fn run(
         });
     };
 
-    if !closes {
+    if remaining > 0 {
         let rent_exempt_minimum = client
             .minimum_balance_for_rent_exemption(Nonce::LEN)
             .await?;
@@ -141,17 +153,14 @@ pub(super) async fn run(
         );
     }
 
-    let pda =
-        ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), &authority.address);
+    let pda = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &authority.address,
+    );
     let (signature, nonce) = if previous.authority == authority.address {
         // The authority withdraws directly, which leaves the nonce unchanged.
         authority.ensure_can_sign()?;
-        let withdraw = spl_nonce_client::instruction::withdraw(
-            &authority.address,
-            &nonce_account,
-            &destination,
-            lamports,
-        );
+        let withdraw = build_withdraw(&authority.address);
         let signature = send_transaction(
             client,
             &[withdraw],
@@ -161,60 +170,50 @@ pub(super) async fn run(
         .await?;
         (signature, previous.nonce)
     } else if previous.authority == pda {
-        // The authority signs an authorization message, which promotes its PDA to sign the
-        // withdrawal. The executor protects it with this nonce account, so advances it first.
-        let withdraw =
-            spl_nonce_client::instruction::withdraw(&pda, &nonce_account, &destination, lamports);
-        let execution_message = v1::Message::try_compile_with_config(
+        // The authority signs an execution message authorizing its PDA to consume the nonce and
+        // withdraw via self-CPI.
+        let withdraw = build_withdraw(&pda);
+        let execution_message = build_execution_message(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            &nonce_account,
             &pda,
-            &[withdraw],
             previous.nonce,
-            v1::TransactionConfig::empty(),
-        )
-        .context("failed to compile execution message")?;
-        execution_message
-            .validate()
-            .context("invalid execution message")?;
-        let next_nonce = next_nonce(&nonce_account, &execution_message);
-        let execute = execute(&nonce_account, &pda, &execution_message);
-        let authorization_message = spl_ed25519_signer_client::message::authorization_message(
-            &execute,
+            &[withdraw],
             &[authority.address],
         )
-        .context("invalid authorization message")?;
+        .context("invalid execution message")?;
+        let updated_nonce = next_nonce(&nonce_account, &execution_message);
 
         if !authority.can_sign {
             command.compute_budget.ensure_unset(
-                "an authority given as an address only prints the authorization message. Pass \
-                 them to `transaction submit`, which sends the relay transaction",
+                "an authority given as an address only prints the execution message. Pass them to \
+                 `transaction submit`, which sends the relay transaction",
             )?;
-            return output.render(&NonceWithdrawAuthorizationOutput {
+            return output.render(&NonceWithdrawExecutionOutput {
                 nonce_account: nonce_account.to_string(),
                 current_nonce: previous.nonce.to_string(),
-                next_nonce: (!closes).then(|| next_nonce.to_string()),
+                // `Amount::All` emits `CloseNonce`, so the account always closes. A numeric amount
+                // emits `WithdrawNonce`, which keeps the account open with this nonce if lamports
+                // arrive before execution.
+                next_nonce: (!matches!(command.amount, Amount::All))
+                    .then(|| updated_nonce.to_string()),
                 destination: destination.to_string(),
                 lamports,
                 signer: authority.address.to_string(),
-                authorization_message: BASE64_STANDARD.encode(authorization_message.serialize()),
+                execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
             });
         }
 
-        let signature = authority
-            .signer
-            .try_sign_message(&authorization_message.serialize())
+        let execute = sign_and_execute(&execution_message, &[authority.signer.as_ref()])
             .with_context(|| {
                 format!(
-                    "failed to sign authorization message with {}",
+                    "failed to sign execution message with {}",
                     authority.address
                 )
             })?;
-        let submit = spl_ed25519_signer_client::instruction::submit(
-            vec![Some(signature)],
-            VersionedMessage::V1(authorization_message),
-        );
         (
-            send_transaction(client, &[submit], None, command.compute_budget).await?,
-            next_nonce,
+            send_transaction(client, &[execute], None, command.compute_budget).await?,
+            updated_nonce,
         )
     } else {
         bail!(
@@ -230,7 +229,7 @@ pub(super) async fn run(
         nonce_account: nonce_account.to_string(),
         destination: destination.to_string(),
         lamports,
-        nonce: (!closes).then(|| nonce.to_string()),
+        nonce: (remaining > 0).then(|| nonce.to_string()),
     })
 }
 
@@ -258,22 +257,23 @@ impl fmt::Display for NonceWithdrawOutput {
     }
 }
 
-/// The unsigned authorization message for an authority that signs externally, and submits it with
+/// The unsigned execution message for an authority that signs externally, and submits it with
 /// `transaction submit`.
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NonceWithdrawAuthorizationOutput {
+pub struct NonceWithdrawExecutionOutput {
     pub nonce_account: String,
     pub current_nonce: String,
-    /// `None` when the withdrawal closes the nonce account.
+    /// `None` when withdrawing `ALL` (`CloseNonce`). For an exact numeric amount, the value the
+    /// nonce holds if the account receives lamports before execution and stays open.
     pub next_nonce: Option<String>,
     pub destination: String,
     pub lamports: u64,
     pub signer: String,
-    pub authorization_message: String,
+    pub execution_message: String,
 }
 
-impl fmt::Display for NonceWithdrawAuthorizationOutput {
+impl fmt::Display for NonceWithdrawExecutionOutput {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(formatter, "Nonce account: {}", self.nonce_account)?;
         writeln!(formatter, "Destination: {}", self.destination)?;
@@ -281,7 +281,7 @@ impl fmt::Display for NonceWithdrawAuthorizationOutput {
             Some(_) => writeln!(formatter, "Withdraw: {}", Sol(self.lamports))?,
             None => writeln!(
                 formatter,
-                "Withdraw: {} (closes the nonce account)",
+                "Withdraw: ALL (currently {}, closes the nonce account)",
                 Sol(self.lamports)
             )?,
         }
@@ -293,18 +293,18 @@ impl fmt::Display for NonceWithdrawAuthorizationOutput {
         writeln!(formatter)?;
         writeln!(
             formatter,
-            "Authorization message (base64):\n{}",
-            self.authorization_message
+            "Execution message (base64):\n{}",
+            self.execution_message
         )?;
         writeln!(formatter)?;
         writeln!(
             formatter,
-            "Sign authorization message with {}, then run:",
+            "Sign execution message with {}, then run:",
             self.signer
         )?;
         write!(
             formatter,
-            "  transaction submit --authorization-message <MESSAGE> --signer {}=<SIGNATURE>",
+            "  transaction submit --execution-message <MESSAGE> --signature {}=<SIGNATURE>",
             self.signer
         )
     }

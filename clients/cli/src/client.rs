@@ -37,7 +37,7 @@ use {
     solana_stake_interface::state::StakeStateV2,
     solana_transaction::versioned::VersionedTransaction,
     solana_vote_interface::state::VoteStateVersions,
-    spl_nonce_interface::state::Nonce,
+    spl_programmatic_signer_core::state::Nonce,
     std::{cell::RefCell, io::ErrorKind, path::Path, rc::Rc, str::FromStr},
 };
 
@@ -208,15 +208,15 @@ impl Client {
         decode_nonce_account(address, account)
     }
 
-    /// Fetch an account owned by the SPL Nonce program, which may not hold initialized nonce
-    /// state.
+    /// Fetch an account owned by the programmatic signer program, which may not hold initialized
+    /// nonce state.
     pub(crate) async fn nonce_program_account(&self, address: &Address) -> Result<Account> {
         let account = self.account(address, "nonce account").await?;
         ensure!(
-            account.owner == spl_nonce_interface::id(),
-            "account {address} is owned by {}, not the SPL Nonce program {}",
+            account.owner == spl_ed25519_programmatic_signer_interface::id(),
+            "account {address} is owned by {}, not the programmatic signer program {}",
             account.owner,
-            spl_nonce_interface::id()
+            spl_ed25519_programmatic_signer_interface::id(),
         );
         Ok(account)
     }
@@ -412,11 +412,11 @@ fn rpc_error(error: ClientError) -> anyhow::Error {
     anyhow::Error::new(*error.kind)
 }
 
-/// Decode an SPL Nonce program account's initialized nonce state.
+/// Decode a programmatic signer program account's initialized nonce state.
 fn decode_nonce_account(address: &Address, account: Account) -> Result<NonceAccount> {
     let state = Nonce::view(&account.data)
         .cloned()
-        .with_context(|| format!("account {address} contains invalid SPL Nonce data"))?;
+        .with_context(|| format!("account {address} contains invalid nonce data"))?;
     Ok(NonceAccount {
         state,
         lamports: account.lamports,

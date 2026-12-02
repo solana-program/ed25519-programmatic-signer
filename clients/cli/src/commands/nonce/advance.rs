@@ -13,29 +13,31 @@ use {
     solana_address::Address,
     solana_clap_v3_utils::input_parsers::signer::SignerSource,
     solana_hash::Hash,
-    solana_message::{MessageHeader, VersionedMessage, v1},
-    spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_message_executor_client::instruction::execute,
+    spl_ed25519_programmatic_signer_interface::{
+        instruction::AuthoritySignature, signing::sign_and_execute,
+    },
+    spl_programmatic_signer_core::{
+        instruction::execute, message::cancellation_message, pda::ProgrammaticSigner,
+    },
     std::fmt,
 };
 
 #[derive(Debug, Args)]
 pub(crate) struct AdvanceCommand {
-    /// Address of the SPL Nonce account to advance.
+    /// Address of the nonce account to advance.
     nonce_account: Address,
 
     /// The nonce authority, or the authority whose derived ProgrammaticSigner PDA is the nonce
     /// authority: a keypair file, usb:// URL, prompt:// URL, or the ASK keyword. Defaults to the
     /// configured keypair. For a PDA nonce authority, also accepts the authority's address, which
-    /// prints the authorization message for it to sign externally and pass to
-    /// `transaction submit`.
+    /// prints the execution message for it to sign externally and pass to `transaction submit`.
     #[clap(long, value_parser = keypair_source_parser())]
     nonce_authority: Option<SignerSource>,
 
-    /// Read-only account in the empty execution message that advances the nonce, which sets the
-    /// next nonce value. Defaults to a random address, so the next nonce value can't be predicted.
-    #[clap(long, value_name = "ADDRESS")]
-    salt: Option<Address>,
+    /// Salt mixed into the nonce advance, which sets the next nonce value. Defaults to a
+    /// random hash, so the next nonce value can't be predicted.
+    #[clap(long, value_name = "HASH")]
+    salt: Option<Hash>,
 
     #[clap(flatten)]
     compute_budget: ComputeBudget,
@@ -51,62 +53,72 @@ pub(super) async fn run(
 
     let nonce_account = command.nonce_account;
     let previous = client.nonce_account(&nonce_account).await?.state;
-    let pda =
-        ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), &authority_address);
+    let pda = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &authority_address,
+    );
     let salt = command
         .salt
-        .unwrap_or_else(|| Address::new_from_array(rand::random()));
+        .unwrap_or_else(|| Hash::new_from_array(rand::random()));
 
-    // The executor always runs the same empty execution message, signed by the nonce
-    // authority, so the next nonce value is derived the same way.
-    let (execution_message, relay_instruction, authority_signer) = if previous.authority
-        == authority_address
-    {
+    let additional_signers: &[Address] = if previous.authority == authority_address {
         authority.ensure_can_sign()?;
-        let execution_message = empty_execution_message(&authority_address, &salt, previous.nonce)?;
-        let execute = execute(&nonce_account, &authority_address, &execution_message);
-        (execution_message, execute, Some(authority.signer))
+        &[]
     } else if previous.authority == pda {
-        // The authority signs an authorization message, which promotes its PDA to sign the Execute
-        let execution_message = empty_execution_message(&pda, &salt, previous.nonce)?;
-        let execute = execute(&nonce_account, &pda, &execution_message);
-        let authorization_message = spl_ed25519_signer_client::message::authorization_message(
-            &execute,
-            &[authority_address],
-        )
-        .context("invalid authorization message")?;
-
-        if !authority.can_sign {
-            command.compute_budget.ensure_unset(
-                "an authority given as an address only prints the authorization message. Pass \
-                 them to `transaction submit`, which sends the relay transaction",
-            )?;
-            return output.render(&NonceAdvanceAuthorizationOutput {
-                nonce_account: nonce_account.to_string(),
-                current_nonce: previous.nonce.to_string(),
-                authorization_message: BASE64_STANDARD.encode(authorization_message.serialize()),
-                next_nonce: next_nonce(&nonce_account, &execution_message).to_string(),
-                signer: authority_address.to_string(),
-            });
-        }
-
-        let signature = authority
-            .signer
-            .try_sign_message(&authorization_message.serialize())
-            .with_context(|| {
-                format!("failed to sign authorization message with {authority_address}")
-            })?;
-        let submit = spl_ed25519_signer_client::instruction::submit(
-            vec![Some(signature)],
-            VersionedMessage::V1(authorization_message),
-        );
-        (execution_message, submit, None)
+        &[authority_address]
     } else {
         bail!(
             "nonce account {nonce_account} has authority {}, but the nonce authority given is \
              {authority_address} and its derived signer is {pda}",
             previous.authority
         );
+    };
+
+    // Both plain-key and PDA authorities advance through `Execute` with a salted cancellation
+    // message (only `ConsumeNonce`, no payload instructions) so the next nonce commits to the
+    // message hash
+    let execution_message = cancellation_message(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &nonce_account,
+        &previous.authority,
+        previous.nonce,
+        salt,
+        additional_signers,
+    )
+    .context("invalid execution message")?;
+    let updated_nonce = next_nonce(&nonce_account, &execution_message);
+
+    let (relay_instruction, authority_signer) = if !additional_signers.is_empty() {
+        if !authority.can_sign {
+            command.compute_budget.ensure_unset(
+                "an authority given as an address only prints the execution message. Pass them to \
+                 `transaction submit`, which sends the relay transaction",
+            )?;
+            return output.render(&NonceAdvanceExecutionOutput {
+                nonce_account: nonce_account.to_string(),
+                current_nonce: previous.nonce.to_string(),
+                execution_message: BASE64_STANDARD.encode(execution_message.serialize()),
+                next_nonce: updated_nonce.to_string(),
+                signer: authority_address.to_string(),
+            });
+        }
+
+        let instruction = sign_and_execute(&execution_message, &[authority.signer.as_ref()])
+            .with_context(|| {
+                format!("failed to sign execution message with {authority_address}")
+            })?;
+        (instruction, None)
+    } else {
+        // A plain-key nonce authority signs the outer relay transaction directly instead of
+        // passing a detached authority signature
+        let relay_signers = (0..execution_message.header.num_required_signatures).collect();
+        let instruction = execute(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            Vec::<AuthoritySignature>::new(),
+            relay_signers,
+            &execution_message,
+        );
+        (instruction, Some(authority.signer))
     };
 
     let signature = send_transaction(
@@ -121,31 +133,8 @@ pub(super) async fn run(
         signature,
         nonce_account: nonce_account.to_string(),
         previous_nonce: previous.nonce.to_string(),
-        nonce: next_nonce(&nonce_account, &execution_message).to_string(),
+        nonce: updated_nonce.to_string(),
     })
-}
-
-/// An execution message with no instructions, signed by the nonce authority. Executing it only
-/// advances the nonce. The nonce commits to this message, so the salt sets the next nonce value.
-fn empty_execution_message(
-    nonce_authority: &Address,
-    salt: &Address,
-    current_nonce: Hash,
-) -> Result<v1::Message> {
-    // v1 messages need a writable signer, which the nonce authority fills.
-    let message = v1::Message {
-        header: MessageHeader {
-            num_required_signatures: 1,
-            num_readonly_signed_accounts: 0,
-            num_readonly_unsigned_accounts: 1,
-        },
-        config: v1::TransactionConfig::default(),
-        lifetime_specifier: current_nonce,
-        account_keys: vec![*nonce_authority, *salt],
-        instructions: vec![],
-    };
-    message.validate().context("invalid execution message")?;
-    Ok(message)
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -166,19 +155,19 @@ impl fmt::Display for NonceAdvanceOutput {
     }
 }
 
-/// The unsigned authorization message for an authority that signs externally, and submits it with
+/// The unsigned execution message for an authority that signs externally, and submits it with
 /// `transaction submit`.
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NonceAdvanceAuthorizationOutput {
+pub struct NonceAdvanceExecutionOutput {
     pub nonce_account: String,
     pub current_nonce: String,
-    pub authorization_message: String,
+    pub execution_message: String,
     pub next_nonce: String,
     pub signer: String,
 }
 
-impl fmt::Display for NonceAdvanceAuthorizationOutput {
+impl fmt::Display for NonceAdvanceExecutionOutput {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(formatter, "Nonce account: {}", self.nonce_account)?;
         writeln!(formatter, "Signer: {}", self.signer)?;
@@ -187,18 +176,18 @@ impl fmt::Display for NonceAdvanceAuthorizationOutput {
         writeln!(formatter)?;
         writeln!(
             formatter,
-            "Authorization message (base64):\n{}",
-            self.authorization_message
+            "Execution message (base64):\n{}",
+            self.execution_message
         )?;
         writeln!(formatter)?;
         writeln!(
             formatter,
-            "Sign authorization message with {}, then run:",
+            "Sign execution message with {}, then run:",
             self.signer
         )?;
         write!(
             formatter,
-            "  transaction submit --authorization-message <MESSAGE> --signer {}=<SIGNATURE>",
+            "  transaction submit --execution-message <MESSAGE> --signature {}=<SIGNATURE>",
             self.signer
         )
     }

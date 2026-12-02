@@ -8,7 +8,7 @@ use {
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_signer::Signer,
     solana_test_validator::{TestValidator, TestValidatorGenesis, UpgradeableProgramInfo},
-    spl_nonce_interface::state::Nonce,
+    spl_programmatic_signer_core::state::Nonce,
     std::{
         io::Write,
         process::{Command, Output, Stdio},
@@ -34,14 +34,9 @@ pub async fn setup_test_env() -> TestEnv {
         enable_rpc_transaction_history: true,
         ..JsonRpcConfig::default_for_test()
     });
-    genesis.add_program("spl_nonce_program", spl_nonce_interface::id());
     genesis.add_program(
-        "spl_ed25519_signer_program",
-        spl_ed25519_signer_client::id(),
-    );
-    genesis.add_program(
-        "spl_message_executor_program",
-        spl_message_executor_interface::id(),
+        "spl_ed25519_programmatic_signer_program",
+        spl_ed25519_programmatic_signer_interface::id(),
     );
     genesis.add_upgradeable_programs_with_path(&[UpgradeableProgramInfo {
         program_id: lighthouse::id(),

@@ -5,30 +5,28 @@ use {
     solana_address::Address,
     solana_hash::Hash,
     solana_message::{VersionedMessage, v1},
+    solana_sha256_hasher::hash,
     solana_signature::Signature,
     solana_signer::Signer,
     solana_transaction_status::{Encodable, UiTransactionEncoding},
     spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_message_executor_interface::{
-        instruction::derive_transition_commitment, pda::TransitionSigner,
-    },
-    spl_nonce_interface::state::Nonce,
+    spl_programmatic_signer_core::state::Nonce,
     std::io,
 };
 
-/// The value the nonce account holds after the executor runs `execution_message`, whose lifetime
-/// specifier is the expected nonce. Each advance commits to the exact execution message, so the
-/// successor is known offline, and a message signed against it can only execute after this one.
+/// The value the nonce account holds after `Execute` runs `execution_message`, whose lifetime
+/// specifier is the expected nonce. Each advance commits to the exact signed v1 message, so
+/// the successor is known offline, and a message signed against it can only execute after this
+/// one.
 pub(crate) fn next_nonce(nonce_account: &Address, execution_message: &v1::Message) -> Hash {
     Nonce {
         nonce: execution_message.lifetime_specifier,
         ..Nonce::default()
     }
-    .derive_next_nonce(
-        &spl_nonce_interface::id(),
+    .derive_execute_nonce(
+        &spl_ed25519_programmatic_signer_interface::id(),
         nonce_account,
-        &TransitionSigner::ADDRESS,
-        &derive_transition_commitment(&VersionedMessage::V1(execution_message.clone())),
+        &hash(&execution_message.serialize()),
     )
 }
 

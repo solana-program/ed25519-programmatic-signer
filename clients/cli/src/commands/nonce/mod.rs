@@ -28,13 +28,13 @@ pub(crate) struct NonceCommand {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum NonceSubcommand {
-    /// Show the nonce, authority, owner, and balance of an SPL Nonce account.
+    /// Show the nonce, authority, owner, and balance of a nonce account.
     Show(show::ShowCommand),
-    /// Create and initialize an SPL Nonce account for a nonce authority.
+    /// Create and initialize a nonce account for a nonce authority.
     Create(create::CreateCommand),
-    /// Advance an SPL Nonce account, invalidating anything signed against its current value.
+    /// Advance a nonce account, invalidating anything signed against its current value.
     Advance(advance::AdvanceCommand),
-    /// Withdraw lamports from an SPL Nonce account, closing it when withdrawing the whole
+    /// Withdraw lamports from a nonce account, closing it when withdrawing the whole
     /// balance. Signs as the nonce authority, or as the authority of a ProgrammaticSigner PDA
     /// nonce authority.
     Withdraw(withdraw::WithdrawCommand),

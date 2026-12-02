@@ -20,10 +20,10 @@ pub use commands::{
         vote::VoteMigrationOutput,
     },
     nonce::{
-        advance::{NonceAdvanceAuthorizationOutput, NonceAdvanceOutput},
+        advance::{NonceAdvanceExecutionOutput, NonceAdvanceOutput},
         create::NonceCreateOutput,
         show::NonceShowOutput,
-        withdraw::{NonceWithdrawAuthorizationOutput, NonceWithdrawOutput},
+        withdraw::{NonceWithdrawExecutionOutput, NonceWithdrawOutput},
     },
 };
 use {

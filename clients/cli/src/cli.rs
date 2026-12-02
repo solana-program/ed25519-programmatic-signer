@@ -95,9 +95,9 @@ pub(crate) enum Command {
     Address(AddressCommand),
     /// Build execution messages moving accounts to a programmatic signer.
     Migrate(MigrateCommand),
-    /// Manage SPL Nonce accounts used by programmatic signer transactions.
+    /// Manage nonce accounts used by programmatic signer transactions.
     Nonce(NonceCommand),
-    /// Sign authorization messages offline and submit them in a relay transaction.
+    /// Build and sign execution messages offline, and submit them in a relay transaction.
     Transaction(TransactionCommand),
 }
 
