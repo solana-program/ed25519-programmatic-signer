@@ -1,86 +1,113 @@
 import { LOADER_V3_PROGRAM_ADDRESS } from '@solana-program/loader-v3';
 import {
-    createDecoderThatConsumesEntireByteArray,
-    downgradeRoleToNonSigner,
-    downgradeRoleToReadonly,
-    getAccountMetasFromCompiledTransactionMessage,
-    getCompiledTransactionMessageDecoder,
+    AccountRole,
+    isTransactionSigner,
     type AccountMeta,
-    type CompiledTransactionMessage,
-    type ReadonlyUint8Array,
+    type AccountSignerMeta,
+    type Address,
+    type HasAddress,
 } from '@solana/kit';
 
-type MessageAccountsResolverScope = Readonly<{
-    args: Readonly<{ message: ReadonlyUint8Array }>;
+type MessageHeaderArgs = Readonly<{
+    numReadonlySignedAccounts: number;
+    numReadonlyUnsignedAccounts: number;
+    numRequiredSignatures: number;
 }>;
 
-type V1CompiledTransactionMessage = Extract<CompiledTransactionMessage, { version: 1 }>;
+type CompiledInstructionRef = Readonly<{
+    accounts: readonly number[];
+    programIdIndex: number;
+}>;
 
-const compiledMessageDecoder = createDecoderThatConsumesEntireByteArray(getCompiledTransactionMessageDecoder());
+type ExecuteAccountsResolverScope = Readonly<{
+    args: Readonly<{
+        accountKeys: readonly (Address | HasAddress)[];
+        header: MessageHeaderArgs;
+        instructions: readonly CompiledInstructionRef[];
+        relaySigners: readonly number[];
+    }>;
+}>;
+
+const isValidIndex = (index: number, max: number) => Number.isInteger(index) && index >= 0 && index < max;
 
 /**
- * Resolves the remaining `Execute` accounts from the execution message's static account list.
- * Accounts keep the order and permissions they would have in a normal Solana transaction.
- * Throws for a message that is not v1, which the executor rejects.
+ * Builds the outer `Execute` account metas in signed v1 message order (mirroring `core/src/instruction.rs`).
  *
- * Mirrors `executor/client/src/instruction.rs`.
+ * Skips write locks on accounts unused by `ConsumeNonce` (`instructions[0].accounts[1]`) or payload
+ * instructions (`instructions[1..]`). Only `relaySigners` become outer signers (preserving any
+ * `TransactionSigner` passed in `accountKeys`). Authorities sign offchain instead.
  */
-export const resolveExecutionMessageAccounts = (scope: MessageAccountsResolverScope): AccountMeta[] => {
-    const message = decodeV1Message(scope.args.message, 'The message executor only supports v1 execution messages');
-    return getStaticAccountMetas(message);
-};
-
-/**
- * Resolves the remaining `Submit` accounts from the authorization message's static account list.
- * Account order and writable privileges match the authorization message, while signer privileges
- * are removed because authorities sign the authorization message, not the relay transaction.
- *
- * Any required signer can sign the relay transaction instead of the authorization message. To do
- * so, the caller passes `null` as that signer's entry in `signatures`, then applies
- * `upgradeRoleToSigner` to its account in the `Submit` instruction and signs the relay transaction
- * with it. Submit never promotes that signer's `ProgrammaticSigner` PDA. It forwards the signer's
- * privilege to the executor only when the executor uses the signer directly. A signer the executor
- * does not use, such as a required relay signer, only approves the submission.
- *
- * Throws for a message that is not v1, which the signer program rejects.
- *
- * Mirrors `signer/client/src/instruction.rs`.
- */
-export const resolveAuthorizationMessageAccounts = (scope: MessageAccountsResolverScope): AccountMeta[] => {
-    const message = decodeV1Message(scope.args.message, 'The signer program only supports v1 authorization messages');
-    return getStaticAccountMetas(message).map(account => ({
-        ...account,
-        // Authority signatures cover the authorization message, not the relay transaction that submits it.
-        role: downgradeRoleToNonSigner(account.role),
-    }));
-};
-
-// Decodes a message that the programs accept, which must be v1.
-const decodeV1Message = (bytes: ReadonlyUint8Array, errorMessage: string): V1CompiledTransactionMessage => {
-    const message = compiledMessageDecoder.decode(bytes);
-    if (message.version !== 1) {
-        const version = message.version === 'legacy' ? 'legacy' : `v${message.version}`;
-        throw new Error(`${errorMessage}, got a ${version} message`);
+export const resolveExecutionMessageAccounts = (
+    scope: ExecuteAccountsResolverScope,
+): (AccountMeta | AccountSignerMeta)[] => {
+    const { accountKeys, header, instructions, relaySigners } = scope.args;
+    const { numRequiredSignatures, numReadonlySignedAccounts, numReadonlyUnsignedAccounts } = header;
+    const numAccounts = accountKeys.length;
+    if (
+        !Number.isInteger(numRequiredSignatures) ||
+        !Number.isInteger(numReadonlySignedAccounts) ||
+        !Number.isInteger(numReadonlyUnsignedAccounts) ||
+        numRequiredSignatures < 1 ||
+        numReadonlySignedAccounts < 0 ||
+        numReadonlyUnsignedAccounts < 0 ||
+        numReadonlySignedAccounts >= numRequiredSignatures ||
+        numRequiredSignatures + numReadonlyUnsignedAccounts > numAccounts
+    ) {
+        throw new Error('Invalid message header for the supplied account keys');
     }
-    return message;
-};
 
-// Builds account metas out of a message's static account list.
-const getStaticAccountMetas = (message: V1CompiledTransactionMessage): AccountMeta[] => {
-    const programAccountIndexes = getProgramAccountIndexes(message);
+    const relaySignerIndexes = new Set<number>();
+    for (const index of relaySigners) {
+        if (!isValidIndex(index, numRequiredSignatures)) {
+            throw new Error(`Invalid relay signer index ${index} for the supplied message header`);
+        }
+        if (relaySignerIndexes.has(index)) {
+            throw new Error(`Duplicate relay signer index ${index}`);
+        }
+        relaySignerIndexes.add(index);
+    }
 
+    // `instructions[0]` is `ConsumeNonce`, whose second account is the nonce account.
+    const programAccountIndexes = new Set<number>();
+    const usedByNonceOrPayload = new Set<number>();
+    for (const [instructionIndex, instruction] of instructions.entries()) {
+        if (!isValidIndex(instruction.programIdIndex, numAccounts)) {
+            throw new Error(`Invalid programIdIndex ${instruction.programIdIndex} for the supplied account keys`);
+        }
+        programAccountIndexes.add(instruction.programIdIndex);
+        for (const [position, accountIndex] of instruction.accounts.entries()) {
+            if (!isValidIndex(accountIndex, numAccounts)) {
+                throw new Error(`Invalid instruction account index ${accountIndex} for the supplied account keys`);
+            }
+            if (instructionIndex > 0 || position === 1) {
+                usedByNonceOrPayload.add(accountIndex);
+            }
+        }
+    }
+
+    const addresses = accountKeys.map(key => (typeof key === 'string' ? key : key.address));
+    const writableSignerEnd = numRequiredSignatures - numReadonlySignedAccounts;
+    const writableUnsignedEnd = numAccounts - numReadonlyUnsignedAccounts;
     // Program accounts are normally readonly, but must remain writable when the upgradeable loader may upgrade one.
-    const hasUpgradeableLoader = message.staticAccounts.includes(LOADER_V3_PROGRAM_ADDRESS);
+    const hasUpgradeableLoader = addresses.includes(LOADER_V3_PROGRAM_ADDRESS);
 
-    return getAccountMetasFromCompiledTransactionMessage(message).map((account, index) => {
+    return accountKeys.map((key, index) => {
+        const address = addresses[index];
+        const isWritableByHeader =
+            index < writableSignerEnd || (index >= numRequiredSignatures && index < writableUnsignedEnd);
         const isDemotedProgram = programAccountIndexes.has(index) && !hasUpgradeableLoader;
+        const isWritable = isWritableByHeader && !isDemotedProgram && usedByNonceOrPayload.has(index);
+
+        if (relaySignerIndexes.has(index)) {
+            const role = isWritable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER;
+            return typeof key !== 'string' && isTransactionSigner(key)
+                ? { address, role, signer: key }
+                : { address, role };
+        }
+
         return {
-            ...account,
-            role: isDemotedProgram ? downgradeRoleToReadonly(account.role) : account.role,
+            address,
+            role: isWritable ? AccountRole.WRITABLE : AccountRole.READONLY,
         };
     });
-};
-
-const getProgramAccountIndexes = (message: V1CompiledTransactionMessage): Set<number> => {
-    return new Set(message.instructionHeaders.map(instruction => instruction.programAccountIndex));
 };

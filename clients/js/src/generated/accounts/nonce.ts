@@ -120,3 +120,7 @@ export async function fetchAllMaybeNonce(
     );
     return maybeAccounts.map(maybeAccount => decodeNonce(maybeAccount));
 }
+
+export function getNonceSize(): number {
+    return 72;
+}

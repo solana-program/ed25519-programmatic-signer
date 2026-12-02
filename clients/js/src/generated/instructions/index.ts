@@ -6,8 +6,8 @@
  * @see https://github.com/codama-idl/codama
  */
 
-export * from './advance';
+export * from './closeNonce';
+export * from './consumeNonce';
 export * from './execute';
-export * from './initialize';
-export * from './submit';
-export * from './withdraw';
+export * from './initializeNonce';
+export * from './withdrawNonce';

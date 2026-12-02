@@ -6,6 +6,4 @@
  * @see https://github.com/codama-idl/codama
  */
 
-export * from './ed25519Signer';
-export * from './messageExecutor';
-export * from './nonce';
+export * from './ed25519ProgrammaticSigner';

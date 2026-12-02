@@ -3,246 +3,283 @@ import {
     AccountRole,
     createNoopSigner,
     getAddressDecoder,
-    getBlockhashDecoder,
-    getCompiledTransactionMessageEncoder,
-    SOLANA_ERROR__CODECS__EXPECTED_DECODER_TO_CONSUME_ENTIRE_BYTE_ARRAY,
-    SolanaError,
-    type CompiledTransactionMessage,
-    type CompiledTransactionMessageWithLifetime,
-    TransactionVersion,
+    getAddressEncoder,
+    type Address,
+    type HasAddress,
 } from '@solana/kit';
 import { describe, expect, it } from 'vitest';
 
-import { findTransitionSignerPda, getExecuteInstruction, getSubmitInstruction, NONCE_PROGRAM_ADDRESS } from '../src';
-
-const UNSUPPORTED_MESSAGE_VERSIONS = [
-    ['legacy', 'legacy'],
-    [0, 'v0'],
-] as const;
-
-type TestMessage = CompiledTransactionMessage & CompiledTransactionMessageWithLifetime;
+import {
+    ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
+    Ed25519ProgrammaticSignerInstruction,
+    getAuthoritySignatureCodec,
+    getExecuteInstruction,
+    identifyEd25519ProgrammaticSignerInstruction,
+    parseExecuteInstruction,
+} from '../src';
 
 const addressDecoder = getAddressDecoder();
-const blockhashDecoder = getBlockhashDecoder();
-const messageEncoder = getCompiledTransactionMessageEncoder();
-
+const addressEncoder = getAddressEncoder();
 const getTestAddress = (byte: number) => addressDecoder.decode(new Uint8Array(32).fill(byte));
 
-const NONCE_ACCOUNT = getTestAddress(1);
-const NONCE_AUTHORITY = createNoopSigner(getTestAddress(2));
-const LIFETIME_TOKEN = blockhashDecoder.decode(new Uint8Array(32).fill(10));
+const EXPECTED_NONCE = getTestAddress(10);
 const TEST_ACCOUNTS = {
-    feePayer: getTestAddress(11),
-    secondSigner: getTestAddress(12),
-    writable: getTestAddress(13),
+    pdaSigner: getTestAddress(11),
+    coldAuthority: getTestAddress(12),
+    nonceAccount: getTestAddress(13),
     invokedProgram: getTestAddress(14),
-    readonly: getTestAddress(15),
+    writable: getTestAddress(15),
+    readonly: getTestAddress(16),
+    signerProgram: ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
 } as const;
-const STATIC_ACCOUNTS = [
-    TEST_ACCOUNTS.feePayer,
-    TEST_ACCOUNTS.secondSigner,
-    TEST_ACCOUNTS.writable,
+const DEFAULT_KEYS: readonly Address[] = [
+    TEST_ACCOUNTS.pdaSigner,
+    TEST_ACCOUNTS.coldAuthority,
+    TEST_ACCOUNTS.nonceAccount,
     TEST_ACCOUNTS.invokedProgram,
+    TEST_ACCOUNTS.writable,
     TEST_ACCOUNTS.readonly,
+    TEST_ACCOUNTS.signerProgram,
 ];
 
-const getTestMessage = (
-    version: TransactionVersion,
+const getExecuteAccounts = (
     config: Readonly<{
+        accountKeys?: readonly (Address | HasAddress)[];
         includeLoader?: boolean;
-        numReadonlySignerAccounts?: number;
-        programAccountIndexes?: readonly number[];
+        payloadAccounts?: readonly number[];
+        programIdIndexes?: readonly number[];
+        relaySigners?: readonly number[];
     }> = {},
-): TestMessage => {
-    const staticAccounts = [
-        ...STATIC_ACCOUNTS.slice(0, 4),
-        config.includeLoader ? LOADER_V3_PROGRAM_ADDRESS : STATIC_ACCOUNTS[4],
-    ];
-    const header = {
-        numReadonlyNonSignerAccounts: 1,
-        numReadonlySignerAccounts: config.numReadonlySignerAccounts ?? 1,
-        numSignerAccounts: 2,
-    };
-    const programAccountIndexes = config.programAccountIndexes ?? [3];
-    const instructions = programAccountIndexes.map(programAddressIndex => ({
-        accountIndices: [0, 2, 4],
-        data: new Uint8Array([7]),
-        programAddressIndex,
-    }));
-
-    if (version === 'legacy') {
-        return {
-            header,
-            instructions,
-            lifetimeToken: LIFETIME_TOKEN,
-            staticAccounts,
-            version: 'legacy',
-        };
-    }
-
-    if (version === 0) {
-        return {
-            addressTableLookups: [],
-            header,
-            instructions,
-            lifetimeToken: LIFETIME_TOKEN,
-            staticAccounts,
-            version: 0,
-        };
-    }
-
-    return {
-        configMask: 0,
-        configValues: [],
-        header,
-        instructionHeaders: programAccountIndexes.map(programAccountIndex => ({
-            numInstructionAccounts: 3,
-            numInstructionDataBytes: 1,
-            programAccountIndex,
-        })),
-        instructionPayloads: programAccountIndexes.map(() => ({
-            instructionAccountIndices: [0, 2, 4],
-            instructionData: new Uint8Array([7]),
-        })),
-        lifetimeToken: LIFETIME_TOKEN,
-        numInstructions: programAccountIndexes.length,
-        numStaticAccounts: staticAccounts.length,
-        staticAccounts,
-        version: 1,
-    };
+) => {
+    const accountKeys =
+        config.accountKeys ??
+        DEFAULT_KEYS.map((key, index) => (config.includeLoader && index === 5 ? LOADER_V3_PROGRAM_ADDRESS : key));
+    const programIdIndexes = config.programIdIndexes ?? [3];
+    const payloadAccounts = config.payloadAccounts ?? [0, 4, 5];
+    const instruction = getExecuteInstruction({
+        accountKeys: [...accountKeys],
+        expectedNonce: EXPECTED_NONCE,
+        header: {
+            numReadonlySignedAccounts: 1,
+            numReadonlyUnsignedAccounts: 2,
+            numRequiredSignatures: 2,
+        },
+        instructions: [
+            { accounts: [0, 2], data: new Uint8Array([4]), programIdIndex: 6 },
+            ...programIdIndexes.map(programIdIndex => ({
+                accounts: [...payloadAccounts],
+                data: new Uint8Array([7]),
+                programIdIndex,
+            })),
+        ],
+        relaySigners: [...(config.relaySigners ?? [])],
+        signatures: [{ accountIndex: 1, signature: new Uint8Array(64) }],
+    });
+    expect(instruction.programAddress).toBe(ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS);
+    return instruction.accounts;
 };
 
-const encodeMessage = (message: TestMessage) => messageEncoder.encode(message);
-
-const getExecuteAccounts = (message: TestMessage) =>
-    getExecuteInstruction({
-        message: encodeMessage(message),
-        nonceAccount: NONCE_ACCOUNT,
-        nonceAuthority: NONCE_AUTHORITY,
-    }).accounts;
-
-const getRemainingExecuteAccounts = (message: TestMessage) => getExecuteAccounts(message).slice(4);
-
-const getSubmitAccounts = (message: TestMessage) =>
-    getSubmitInstruction({
-        message: encodeMessage(message),
-        signatures: Array.from({ length: message.header.numSignerAccounts }, () => new Uint8Array(64)),
-    }).accounts;
-
-const expectedExecuteAccounts = [
-    { address: TEST_ACCOUNTS.feePayer, role: AccountRole.WRITABLE_SIGNER },
-    { address: TEST_ACCOUNTS.secondSigner, role: AccountRole.READONLY_SIGNER },
-    { address: TEST_ACCOUNTS.writable, role: AccountRole.WRITABLE },
-    { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.READONLY },
-    { address: TEST_ACCOUNTS.readonly, role: AccountRole.READONLY },
-];
-
-const expectedSubmitAccounts = [
-    { address: TEST_ACCOUNTS.feePayer, role: AccountRole.WRITABLE },
-    { address: TEST_ACCOUNTS.secondSigner, role: AccountRole.READONLY },
-    { address: TEST_ACCOUNTS.writable, role: AccountRole.WRITABLE },
-    { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.READONLY },
-    { address: TEST_ACCOUNTS.readonly, role: AccountRole.READONLY },
-];
-
-describe('remaining account resolvers', () => {
-    it('resolves account order and permissions for a v1 execution message', async () => {
-        const [transitionSigner] = await findTransitionSignerPda();
-        expect(getExecuteAccounts(getTestMessage(1))).toEqual([
-            { address: NONCE_AUTHORITY.address, role: AccountRole.READONLY_SIGNER, signer: NONCE_AUTHORITY },
-            { address: NONCE_ACCOUNT, role: AccountRole.WRITABLE },
-            { address: NONCE_PROGRAM_ADDRESS, role: AccountRole.READONLY },
-            { address: transitionSigner, role: AccountRole.READONLY },
-            ...expectedExecuteAccounts,
+describe('execute remaining account resolver', () => {
+    it('resolves account order and writable roles without marking relay signers', () => {
+        expect(getExecuteAccounts()).toEqual([
+            { address: TEST_ACCOUNTS.pdaSigner, role: AccountRole.WRITABLE },
+            { address: TEST_ACCOUNTS.coldAuthority, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.nonceAccount, role: AccountRole.WRITABLE },
+            { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.writable, role: AccountRole.WRITABLE },
+            { address: TEST_ACCOUNTS.readonly, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.signerProgram, role: AccountRole.READONLY },
         ]);
     });
 
-    it('removes signer privileges from a v1 authorization message', () => {
-        expect(getSubmitAccounts(getTestMessage(1))).toEqual(expectedSubmitAccounts);
+    it('marks writable and readonly relaySigners as outer transaction signers', () => {
+        const accounts = getExecuteAccounts({ relaySigners: [0, 1] });
+        expect(accounts.slice(0, 2)).toEqual([
+            { address: TEST_ACCOUNTS.pdaSigner, role: AccountRole.WRITABLE_SIGNER },
+            { address: TEST_ACCOUNTS.coldAuthority, role: AccountRole.READONLY_SIGNER },
+        ]);
     });
 
-    it.each(UNSUPPORTED_MESSAGE_VERSIONS)('rejects a %s execution message', (version, label) => {
-        expect(() => getExecuteAccounts(getTestMessage(version))).toThrow(
-            `The message executor only supports v1 execution messages, got a ${label} message`,
-        );
+    it('preserves TransactionSigner objects for relaySigners and strips them for non-relay signers', () => {
+        const pdaNoopSigner = createNoopSigner(TEST_ACCOUNTS.pdaSigner);
+        const coldNoopSigner = createNoopSigner(TEST_ACCOUNTS.coldAuthority);
+        const accounts = getExecuteAccounts({
+            accountKeys: [pdaNoopSigner, coldNoopSigner, ...DEFAULT_KEYS.slice(2)],
+            relaySigners: [1],
+        });
+
+        expect(accounts[0]).toEqual({ address: TEST_ACCOUNTS.pdaSigner, role: AccountRole.WRITABLE });
+        expect(accounts[1]).toEqual({
+            address: TEST_ACCOUNTS.coldAuthority,
+            role: AccountRole.READONLY_SIGNER,
+            signer: coldNoopSigner,
+        });
     });
 
-    it.each(UNSUPPORTED_MESSAGE_VERSIONS)('rejects a %s authorization message', (version, label) => {
-        expect(() => getSubmitAccounts(getTestMessage(version))).toThrow(
-            `The signer program only supports v1 authorization messages, got a ${label} message`,
-        );
+    it('downgrades writable accounts unused by ConsumeNonce nonce slot or payload instructions', () => {
+        // Cancellation message: only ConsumeNonce at instructions[0] with no payload instructions
+        const accounts = getExecuteAccounts({ programIdIndexes: [] });
+        expect(accounts).toEqual([
+            { address: TEST_ACCOUNTS.pdaSigner, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.coldAuthority, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.nonceAccount, role: AccountRole.WRITABLE },
+            { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.writable, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.readonly, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.signerProgram, role: AccountRole.READONLY },
+        ]);
     });
 
-    it('keeps an invoked program writable when loader v3 is present', () => {
-        const message = getTestMessage(1, { includeLoader: true });
-        const executeAccounts = getRemainingExecuteAccounts(message);
-        const submitAccounts = getSubmitAccounts(message);
-        const expectedProgramAccounts = [
+    it('keeps an invoked program writable when loader v3 is present and payload uses it', () => {
+        const accounts = getExecuteAccounts({
+            includeLoader: true,
+            payloadAccounts: [0, 3, 4, 5],
+        });
+        expect(accounts.slice(3, 6)).toEqual([
             { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.WRITABLE },
+            { address: TEST_ACCOUNTS.writable, role: AccountRole.WRITABLE },
             { address: LOADER_V3_PROGRAM_ADDRESS, role: AccountRole.READONLY },
-        ];
-
-        expect(executeAccounts.slice(3)).toEqual(expectedProgramAccounts);
-        expect(submitAccounts.slice(3)).toEqual(expectedProgramAccounts);
+        ]);
     });
 
     it('demotes every program account used by multiple instructions', () => {
-        const remainingAccounts = getRemainingExecuteAccounts(getTestMessage(1, { programAccountIndexes: [2, 3] }));
-
-        expect(remainingAccounts.slice(2, 4)).toEqual([
-            { address: TEST_ACCOUNTS.writable, role: AccountRole.READONLY },
+        const accounts = getExecuteAccounts({ programIdIndexes: [4, 3] });
+        expect(accounts.slice(3, 5)).toEqual([
             { address: TEST_ACCOUNTS.invokedProgram, role: AccountRole.READONLY },
+            { address: TEST_ACCOUNTS.writable, role: AccountRole.READONLY },
         ]);
     });
 
-    it('preserves signer status when demoting a program account', () => {
-        const message = getTestMessage(1, {
-            numReadonlySignerAccounts: 0,
-            programAccountIndexes: [1],
-        });
-        const executeAccounts = getRemainingExecuteAccounts(message);
-        const submitAccounts = getSubmitAccounts(message);
-
-        expect(executeAccounts[1]).toEqual({
-            address: TEST_ACCOUNTS.secondSigner,
-            role: AccountRole.READONLY_SIGNER,
-        });
-        expect(submitAccounts[1]).toEqual({
-            address: TEST_ACCOUNTS.secondSigner,
-            role: AccountRole.READONLY,
-        });
-    });
-
-    it('rejects trailing bytes after an execution message', () => {
-        const message = encodeMessage(getTestMessage(1));
-
+    it.each([
+        [
+            'numRequiredSignatures exceeds accounts',
+            { numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1, numRequiredSignatures: 2 },
+        ],
+        [
+            'numRequiredSignatures is zero',
+            { numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 0, numRequiredSignatures: 0 },
+        ],
+        [
+            'all signers readonly',
+            { numReadonlySignedAccounts: 1, numReadonlyUnsignedAccounts: 0, numRequiredSignatures: 1 },
+        ],
+        [
+            'signed plus readonly unsigned exceeds accounts',
+            { numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1, numRequiredSignatures: 1 },
+        ],
+        [
+            'negative header count',
+            { numReadonlySignedAccounts: -1, numReadonlyUnsignedAccounts: 0, numRequiredSignatures: 1 },
+        ],
+    ])('rejects invalid header counts: %s', (_label, header) => {
         expect(() =>
             getExecuteInstruction({
-                message: new Uint8Array([...message, 255]),
-                nonceAccount: NONCE_ACCOUNT,
-                nonceAuthority: NONCE_AUTHORITY,
+                accountKeys: [TEST_ACCOUNTS.pdaSigner],
+                expectedNonce: EXPECTED_NONCE,
+                header,
+                instructions: [],
+                relaySigners: [],
+                signatures: [],
             }),
-        ).toThrow(
-            new SolanaError(SOLANA_ERROR__CODECS__EXPECTED_DECODER_TO_CONSUME_ENTIRE_BYTE_ARRAY, {
-                expectedLength: message.length,
-                numExcessBytes: 1,
-            }),
-        );
+        ).toThrow('Invalid message header for the supplied account keys');
     });
 
-    it('rejects trailing bytes after an authorization message', () => {
-        const message = encodeMessage(getTestMessage(1));
+    it.each([
+        ['unsigned account index', [2], 'Invalid relay signer index 2 for the supplied message header'],
+        ['negative index', [-1], 'Invalid relay signer index -1 for the supplied message header'],
+        ['non-integer index', [0.5], 'Invalid relay signer index 0.5 for the supplied message header'],
+        ['duplicate index', [1, 1], 'Duplicate relay signer index 1'],
+    ])('rejects invalid relaySigners: %s', (_label, relaySigners, expectedError) => {
+        expect(() => getExecuteAccounts({ relaySigners })).toThrow(expectedError);
+    });
 
-        expect(() =>
-            getSubmitInstruction({
-                message: new Uint8Array([...message, 255]),
-                signatures: [new Uint8Array(64)],
-            }),
-        ).toThrow(
-            new SolanaError(SOLANA_ERROR__CODECS__EXPECTED_DECODER_TO_CONSUME_ENTIRE_BYTE_ARRAY, {
-                expectedLength: message.length,
-                numExcessBytes: 1,
-            }),
+    it('rejects out-of-range instruction program and account indices', () => {
+        expect(() => getExecuteAccounts({ programIdIndexes: [7] })).toThrow(
+            'Invalid programIdIndex 7 for the supplied account keys',
         );
+        expect(() => getExecuteAccounts({ payloadAccounts: [0, 9] })).toThrow(
+            'Invalid instruction account index 9 for the supplied account keys',
+        );
+    });
+});
+
+describe('execute wire format', () => {
+    it('encodes AuthoritySignature with accountIndex and 64-byte signature', () => {
+        const codec = getAuthoritySignatureCodec();
+        const sigA = new Uint8Array(64).fill(3);
+
+        const encoded = codec.encode({ accountIndex: 2, signature: sigA });
+        expect(encoded.length).toBe(65);
+        expect(encoded[0]).toBe(2);
+        expect(codec.decode(encoded)).toEqual({ accountIndex: 2, signature: sigA });
+    });
+
+    it('matches the Rust Execute wire format including ShortU16 lengths', () => {
+        const sig = new Uint8Array(64).fill(9);
+        const largeData = new Uint8Array(130).fill(0xab);
+        const expectedNonceBytes = addressEncoder.encode(EXPECTED_NONCE);
+
+        const instruction = getExecuteInstruction({
+            accountKeys: [...DEFAULT_KEYS],
+            expectedNonce: EXPECTED_NONCE,
+            header: {
+                numReadonlySignedAccounts: 1,
+                numReadonlyUnsignedAccounts: 2,
+                numRequiredSignatures: 2,
+            },
+            instructions: [
+                { accounts: [0, 2], data: new Uint8Array([4]), programIdIndex: 6 },
+                { accounts: [0, 4], data: largeData, programIdIndex: 3 },
+            ],
+            relaySigners: [1],
+            signatures: [{ accountIndex: 1, signature: sig }],
+        });
+
+        const expectedBytes = new Uint8Array([
+            3, // Execute discriminator
+            1, // signatures len (u8)
+            1, // signatures[0].accountIndex
+            ...sig,
+            1, // relaySigners len (u8)
+            1, // relaySigners[0]
+            2, // header.numRequiredSignatures
+            1, // header.numReadonlySignedAccounts
+            2, // header.numReadonlyUnsignedAccounts
+            ...expectedNonceBytes,
+            2, // instructions len (u8)
+            6, // instructions[0].programIdIndex
+            2, // instructions[0].accounts len (ShortU16 < 128)
+            0,
+            2,
+            1, // instructions[0].data len (ShortU16 < 128)
+            4,
+            3, // instructions[1].programIdIndex
+            2, // instructions[1].accounts len (ShortU16 < 128)
+            0,
+            4,
+            0x82,
+            0x01, // instructions[1].data len = 130 (ShortU16 >= 128)
+            ...largeData,
+        ]);
+
+        expect(instruction.data).toEqual(expectedBytes);
+        expect(identifyEd25519ProgrammaticSignerInstruction(instruction.data)).toBe(
+            Ed25519ProgrammaticSignerInstruction.Execute,
+        );
+        expect(parseExecuteInstruction(instruction).data).toEqual({
+            discriminator: 3,
+            expectedNonce: EXPECTED_NONCE,
+            header: {
+                numReadonlySignedAccounts: 1,
+                numReadonlyUnsignedAccounts: 2,
+                numRequiredSignatures: 2,
+            },
+            instructions: [
+                { accounts: [0, 2], data: new Uint8Array([4]), programIdIndex: 6 },
+                { accounts: [0, 4], data: largeData, programIdIndex: 3 },
+            ],
+            relaySigners: [1],
+            signatures: [{ accountIndex: 1, signature: sig }],
+        });
     });
 });

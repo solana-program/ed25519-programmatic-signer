@@ -8,10 +8,10 @@
 
 import {
     combineCodec,
-    getAddressDecoder,
-    getAddressEncoder,
     getStructDecoder,
     getStructEncoder,
+    getU64Decoder,
+    getU64Encoder,
     getU8Decoder,
     getU8Encoder,
     SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
@@ -23,7 +23,6 @@ import {
     type FixedSizeCodec,
     type FixedSizeDecoder,
     type FixedSizeEncoder,
-    type HasAddress,
     type Instruction,
     type InstructionWithAccounts,
     type InstructionWithData,
@@ -39,19 +38,19 @@ import {
     type ResolvedInstructionAccount,
     type ResolvedInstructionAccountMeta,
 } from '@solana/kit/program-client-core';
-import { NONCE_PROGRAM_ADDRESS } from '../programs';
+import { ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS } from '../programs';
 
-export const ADVANCE_DISCRIMINATOR = 1;
+export const WITHDRAW_NONCE_DISCRIMINATOR = 1;
 
-export function getAdvanceDiscriminatorBytes(): ReadonlyUint8Array {
-    return getU8Encoder().encode(ADVANCE_DISCRIMINATOR);
+export function getWithdrawNonceDiscriminatorBytes(): ReadonlyUint8Array {
+    return getU8Encoder().encode(WITHDRAW_NONCE_DISCRIMINATOR);
 }
 
-export type AdvanceInstruction<
-    TProgram extends string = typeof NONCE_PROGRAM_ADDRESS,
+export type WithdrawNonceInstruction<
+    TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
     TAccountAuthority extends string | AccountMeta<string> = string,
-    TAccountTransitionSigner extends string | AccountMeta<string> = string,
     TAccountNonceAccount extends string | AccountMeta<string> = string,
+    TAccountDestination extends string | AccountMeta<string> = string,
     TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
     InstructionWithData<ReadonlyUint8Array> &
@@ -60,75 +59,70 @@ export type AdvanceInstruction<
             TAccountAuthority extends string
                 ? ReadonlySignerAccount<TAccountAuthority> & AccountSignerMeta<TAccountAuthority>
                 : TAccountAuthority,
-            TAccountTransitionSigner extends string
-                ? ReadonlySignerAccount<TAccountTransitionSigner> & AccountSignerMeta<TAccountTransitionSigner>
-                : TAccountTransitionSigner,
             TAccountNonceAccount extends string ? WritableAccount<TAccountNonceAccount> : TAccountNonceAccount,
+            TAccountDestination extends string ? WritableAccount<TAccountDestination> : TAccountDestination,
             ...TRemainingAccounts,
         ]
     >;
 
-export type AdvanceInstructionData = { discriminator: number; currentNonce: Address; transitionCommitment: Address };
+export type WithdrawNonceInstructionData = { discriminator: number; lamports: bigint };
 
-export type AdvanceInstructionDataArgs = {
-    currentNonce: Address | HasAddress;
-    transitionCommitment: Address | HasAddress;
-};
+export type WithdrawNonceInstructionDataArgs = { lamports: number | bigint };
 
-export function getAdvanceInstructionDataEncoder(): FixedSizeEncoder<AdvanceInstructionDataArgs> {
+export function getWithdrawNonceInstructionDataEncoder(): FixedSizeEncoder<WithdrawNonceInstructionDataArgs> {
     return transformEncoder(
         getStructEncoder([
             ['discriminator', getU8Encoder()],
-            ['currentNonce', getAddressEncoder()],
-            ['transitionCommitment', getAddressEncoder()],
+            ['lamports', getU64Encoder()],
         ]),
-        value => ({ ...value, discriminator: ADVANCE_DISCRIMINATOR }),
+        value => ({ ...value, discriminator: WITHDRAW_NONCE_DISCRIMINATOR }),
     );
 }
 
-export function getAdvanceInstructionDataDecoder(): FixedSizeDecoder<AdvanceInstructionData> {
+export function getWithdrawNonceInstructionDataDecoder(): FixedSizeDecoder<WithdrawNonceInstructionData> {
     return getStructDecoder([
         ['discriminator', getU8Decoder()],
-        ['currentNonce', getAddressDecoder()],
-        ['transitionCommitment', getAddressDecoder()],
+        ['lamports', getU64Decoder()],
     ]);
 }
 
-export function getAdvanceInstructionDataCodec(): FixedSizeCodec<AdvanceInstructionDataArgs, AdvanceInstructionData> {
-    return combineCodec(getAdvanceInstructionDataEncoder(), getAdvanceInstructionDataDecoder());
+export function getWithdrawNonceInstructionDataCodec(): FixedSizeCodec<
+    WithdrawNonceInstructionDataArgs,
+    WithdrawNonceInstructionData
+> {
+    return combineCodec(getWithdrawNonceInstructionDataEncoder(), getWithdrawNonceInstructionDataDecoder());
 }
 
-export type AdvanceInput<
+export type WithdrawNonceInput<
     TAccountAuthority extends InstructionSignerInput = InstructionSignerInput,
-    TAccountTransitionSigner extends InstructionSignerInput = InstructionSignerInput,
     TAccountNonceAccount extends InstructionAccountInput = InstructionAccountInput,
+    TAccountDestination extends InstructionAccountInput = InstructionAccountInput,
 > = {
-    /** Authority stored in the nonce account */
+    /** Authority stored in the nonce account, or the nonce account itself if it is not initialized */
     authority: TAccountAuthority;
-    /** Signer identity bound into the successor nonce */
-    transitionSigner: TAccountTransitionSigner;
-    /** Nonce account to advance */
+    /** Nonce account to withdraw from */
     nonceAccount: TAccountNonceAccount;
-    currentNonce: AdvanceInstructionDataArgs['currentNonce'];
-    transitionCommitment: AdvanceInstructionDataArgs['transitionCommitment'];
+    /** Account receiving the lamports */
+    destination: TAccountDestination;
+    lamports: WithdrawNonceInstructionDataArgs['lamports'];
 };
 
-export function getAdvanceInstruction<
+export function getWithdrawNonceInstruction<
     TAccountAuthority extends InstructionSignerInput,
-    TAccountTransitionSigner extends InstructionSignerInput,
     TAccountNonceAccount extends InstructionAccountInput,
-    TProgramAddress extends Address = typeof NONCE_PROGRAM_ADDRESS,
+    TAccountDestination extends InstructionAccountInput,
+    TProgramAddress extends Address = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
 >(
-    input: AdvanceInput<TAccountAuthority, TAccountTransitionSigner, TAccountNonceAccount>,
+    input: WithdrawNonceInput<TAccountAuthority, TAccountNonceAccount, TAccountDestination>,
     config?: { programAddress?: TProgramAddress | { readonly address: TProgramAddress } },
-): AdvanceInstruction<
+): WithdrawNonceInstruction<
     TProgramAddress,
     ResolvedInstructionAccountMeta<TAccountAuthority, InstructionAccountInputAddress<TAccountAuthority>>,
-    ResolvedInstructionAccountMeta<TAccountTransitionSigner, InstructionAccountInputAddress<TAccountTransitionSigner>>,
-    ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>
+    ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
+    ResolvedInstructionAccountMeta<TAccountDestination, InstructionAccountInputAddress<TAccountDestination>>
 > {
     // Program address.
-    const programAddressInput = config?.programAddress ?? NONCE_PROGRAM_ADDRESS;
+    const programAddressInput = config?.programAddress ?? ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS;
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
 
     // Account meta helper.
@@ -137,8 +131,8 @@ export function getAdvanceInstruction<
     // Original accounts.
     const originalAccounts = {
         authority: { value: input.authority ?? null, isSigner: true, isWritable: false },
-        transitionSigner: { value: input.transitionSigner ?? null, isSigner: true, isWritable: false },
         nonceAccount: { value: input.nonceAccount ?? null, isSigner: false, isWritable: true },
+        destination: { value: input.destination ?? null, isSigner: false, isWritable: true },
     };
     const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
 
@@ -148,43 +142,40 @@ export function getAdvanceInstruction<
     return Object.freeze({
         accounts: [
             getAccountMeta('authority', accounts.authority),
-            getAccountMeta('transitionSigner', accounts.transitionSigner),
             getAccountMeta('nonceAccount', accounts.nonceAccount),
+            getAccountMeta('destination', accounts.destination),
         ],
-        data: getAdvanceInstructionDataEncoder().encode(args as AdvanceInstructionDataArgs),
+        data: getWithdrawNonceInstructionDataEncoder().encode(args as WithdrawNonceInstructionDataArgs),
         programAddress,
-    } as AdvanceInstruction<
+    } as WithdrawNonceInstruction<
         TProgramAddress,
         ResolvedInstructionAccountMeta<TAccountAuthority, InstructionAccountInputAddress<TAccountAuthority>>,
-        ResolvedInstructionAccountMeta<
-            TAccountTransitionSigner,
-            InstructionAccountInputAddress<TAccountTransitionSigner>
-        >,
-        ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>
+        ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
+        ResolvedInstructionAccountMeta<TAccountDestination, InstructionAccountInputAddress<TAccountDestination>>
     >);
 }
 
-export type ParsedAdvanceInstruction<
-    TProgram extends string = typeof NONCE_PROGRAM_ADDRESS,
+export type ParsedWithdrawNonceInstruction<
+    TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
     TAccountMetas extends readonly AccountMeta[] = readonly AccountMeta[],
 > = {
     programAddress: Address<TProgram>;
     accounts: {
-        /** Authority stored in the nonce account */
+        /** Authority stored in the nonce account, or the nonce account itself if it is not initialized */
         authority: TAccountMetas[0];
-        /** Signer identity bound into the successor nonce */
-        transitionSigner: TAccountMetas[1];
-        /** Nonce account to advance */
-        nonceAccount: TAccountMetas[2];
+        /** Nonce account to withdraw from */
+        nonceAccount: TAccountMetas[1];
+        /** Account receiving the lamports */
+        destination: TAccountMetas[2];
     };
-    data: AdvanceInstructionData;
+    data: WithdrawNonceInstructionData;
 };
 
-export function parseAdvanceInstruction<TProgram extends string, TAccountMetas extends readonly AccountMeta[]>(
+export function parseWithdrawNonceInstruction<TProgram extends string, TAccountMetas extends readonly AccountMeta[]>(
     instruction: Instruction<TProgram> &
         InstructionWithAccounts<TAccountMetas> &
         InstructionWithData<ReadonlyUint8Array>,
-): ParsedAdvanceInstruction<TProgram, TAccountMetas> {
+): ParsedWithdrawNonceInstruction<TProgram, TAccountMetas> {
     if (instruction.accounts.length < 3) {
         throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS, {
             actualAccountMetas: instruction.accounts.length,
@@ -199,7 +190,7 @@ export function parseAdvanceInstruction<TProgram extends string, TAccountMetas e
     };
     return {
         programAddress: instruction.programAddress,
-        accounts: { authority: getNextAccount(), transitionSigner: getNextAccount(), nonceAccount: getNextAccount() },
-        data: getAdvanceInstructionDataDecoder().decode(instruction.data),
+        accounts: { authority: getNextAccount(), nonceAccount: getNextAccount(), destination: getNextAccount() },
+        data: getWithdrawNonceInstructionDataDecoder().decode(instruction.data),
     };
 }

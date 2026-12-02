@@ -34,16 +34,16 @@ import {
     type ResolvedInstructionAccount,
     type ResolvedInstructionAccountMeta,
 } from '@solana/kit/program-client-core';
-import { NONCE_PROGRAM_ADDRESS } from '../programs';
+import { ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS } from '../programs';
 
-export const INITIALIZE_DISCRIMINATOR = 0;
+export const INITIALIZE_NONCE_DISCRIMINATOR = 0;
 
-export function getInitializeDiscriminatorBytes(): ReadonlyUint8Array {
-    return getU8Encoder().encode(INITIALIZE_DISCRIMINATOR);
+export function getInitializeNonceDiscriminatorBytes(): ReadonlyUint8Array {
+    return getU8Encoder().encode(INITIALIZE_NONCE_DISCRIMINATOR);
 }
 
-export type InitializeInstruction<
-    TProgram extends string = typeof NONCE_PROGRAM_ADDRESS,
+export type InitializeNonceInstruction<
+    TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
     TAccountNonceAccount extends string | AccountMeta<string> = string,
     TAccountAuthority extends string | AccountMeta<string> = string,
     TAccountSlotHashes extends string | AccountMeta<string> = 'SysvarS1otHashes111111111111111111111111111',
@@ -59,29 +59,29 @@ export type InitializeInstruction<
         ]
     >;
 
-export type InitializeInstructionData = { discriminator: number };
+export type InitializeNonceInstructionData = { discriminator: number };
 
-export type InitializeInstructionDataArgs = {};
+export type InitializeNonceInstructionDataArgs = {};
 
-export function getInitializeInstructionDataEncoder(): FixedSizeEncoder<InitializeInstructionDataArgs> {
+export function getInitializeNonceInstructionDataEncoder(): FixedSizeEncoder<InitializeNonceInstructionDataArgs> {
     return transformEncoder(getStructEncoder([['discriminator', getU8Encoder()]]), value => ({
         ...value,
-        discriminator: INITIALIZE_DISCRIMINATOR,
+        discriminator: INITIALIZE_NONCE_DISCRIMINATOR,
     }));
 }
 
-export function getInitializeInstructionDataDecoder(): FixedSizeDecoder<InitializeInstructionData> {
+export function getInitializeNonceInstructionDataDecoder(): FixedSizeDecoder<InitializeNonceInstructionData> {
     return getStructDecoder([['discriminator', getU8Decoder()]]);
 }
 
-export function getInitializeInstructionDataCodec(): FixedSizeCodec<
-    InitializeInstructionDataArgs,
-    InitializeInstructionData
+export function getInitializeNonceInstructionDataCodec(): FixedSizeCodec<
+    InitializeNonceInstructionDataArgs,
+    InitializeNonceInstructionData
 > {
-    return combineCodec(getInitializeInstructionDataEncoder(), getInitializeInstructionDataDecoder());
+    return combineCodec(getInitializeNonceInstructionDataEncoder(), getInitializeNonceInstructionDataDecoder());
 }
 
-export type InitializeInput<
+export type InitializeNonceInput<
     TAccountNonceAccount extends InstructionAccountInput = InstructionAccountInput,
     TAccountAuthority extends InstructionAccountInput = InstructionAccountInput,
     TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
@@ -94,22 +94,22 @@ export type InitializeInput<
     slotHashes?: TAccountSlotHashes;
 };
 
-export function getInitializeInstruction<
+export function getInitializeNonceInstruction<
     TAccountNonceAccount extends InstructionAccountInput,
     TAccountAuthority extends InstructionAccountInput,
     TAccountSlotHashes extends InstructionAccountInput,
-    TProgramAddress extends Address = typeof NONCE_PROGRAM_ADDRESS,
+    TProgramAddress extends Address = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
 >(
-    input: InitializeInput<TAccountNonceAccount, TAccountAuthority, TAccountSlotHashes>,
+    input: InitializeNonceInput<TAccountNonceAccount, TAccountAuthority, TAccountSlotHashes>,
     config?: { programAddress?: TProgramAddress | { readonly address: TProgramAddress } },
-): InitializeInstruction<
+): InitializeNonceInstruction<
     TProgramAddress,
     ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
     ResolvedInstructionAccountMeta<TAccountAuthority, InstructionAccountInputAddress<TAccountAuthority>>,
     ResolvedInstructionAccountMeta<TAccountSlotHashes, InstructionAccountInputAddress<TAccountSlotHashes>>
 > {
     // Program address.
-    const programAddressInput = config?.programAddress ?? NONCE_PROGRAM_ADDRESS;
+    const programAddressInput = config?.programAddress ?? ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS;
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
 
     // Account meta helper.
@@ -135,9 +135,9 @@ export function getInitializeInstruction<
             getAccountMeta('authority', accounts.authority),
             getAccountMeta('slotHashes', accounts.slotHashes),
         ],
-        data: getInitializeInstructionDataEncoder().encode({}),
+        data: getInitializeNonceInstructionDataEncoder().encode({}),
         programAddress,
-    } as InitializeInstruction<
+    } as InitializeNonceInstruction<
         TProgramAddress,
         ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
         ResolvedInstructionAccountMeta<TAccountAuthority, InstructionAccountInputAddress<TAccountAuthority>>,
@@ -145,8 +145,8 @@ export function getInitializeInstruction<
     >);
 }
 
-export type ParsedInitializeInstruction<
-    TProgram extends string = typeof NONCE_PROGRAM_ADDRESS,
+export type ParsedInitializeNonceInstruction<
+    TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
     TAccountMetas extends readonly AccountMeta[] = readonly AccountMeta[],
 > = {
     programAddress: Address<TProgram>;
@@ -158,14 +158,14 @@ export type ParsedInitializeInstruction<
         /** Slot Hashes sysvar */
         slotHashes: TAccountMetas[2];
     };
-    data: InitializeInstructionData;
+    data: InitializeNonceInstructionData;
 };
 
-export function parseInitializeInstruction<TProgram extends string, TAccountMetas extends readonly AccountMeta[]>(
+export function parseInitializeNonceInstruction<TProgram extends string, TAccountMetas extends readonly AccountMeta[]>(
     instruction: Instruction<TProgram> &
         InstructionWithAccounts<TAccountMetas> &
         InstructionWithData<ReadonlyUint8Array>,
-): ParsedInitializeInstruction<TProgram, TAccountMetas> {
+): ParsedInitializeNonceInstruction<TProgram, TAccountMetas> {
     if (instruction.accounts.length < 3) {
         throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS, {
             actualAccountMetas: instruction.accounts.length,
@@ -181,6 +181,6 @@ export function parseInitializeInstruction<TProgram extends string, TAccountMeta
     return {
         programAddress: instruction.programAddress,
         accounts: { nonceAccount: getNextAccount(), authority: getNextAccount(), slotHashes: getNextAccount() },
-        data: getInitializeInstructionDataDecoder().decode(instruction.data),
+        data: getInitializeNonceInstructionDataDecoder().decode(instruction.data),
     };
 }

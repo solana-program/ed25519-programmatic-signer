@@ -7,79 +7,96 @@
  */
 
 import {
+    addDecoderSizePrefix,
+    addEncoderSizePrefix,
     combineCodec,
+    getAddressDecoder,
+    getAddressEncoder,
+    getArrayDecoder,
+    getArrayEncoder,
     getBytesDecoder,
     getBytesEncoder,
+    getShortU16Decoder,
+    getShortU16Encoder,
     getStructDecoder,
     getStructEncoder,
     getU8Decoder,
     getU8Encoder,
-    SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
-    SolanaError,
     transformEncoder,
     type AccountMeta,
-    type AccountSignerMeta,
     type Address,
     type Codec,
     type Decoder,
     type Encoder,
+    type HasAddress,
     type Instruction,
     type InstructionWithAccounts,
     type InstructionWithData,
-    type ReadonlyAccount,
-    type ReadonlySignerAccount,
     type ReadonlyUint8Array,
-    type WritableAccount,
 } from '@solana/kit';
-import {
-    getAccountMetaFactory,
-    type InstructionAccountInput,
-    type InstructionAccountInputAddress,
-    type InstructionSignerInput,
-    type ResolvedInstructionAccount,
-    type ResolvedInstructionAccountMeta,
-} from '@solana/kit/program-client-core';
 import { resolveExecutionMessageAccounts } from '../../hooked';
-import { MESSAGE_EXECUTOR_PROGRAM_ADDRESS } from '../programs';
+import { ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS } from '../programs';
+import {
+    getAuthoritySignatureDecoder,
+    getAuthoritySignatureEncoder,
+    type AuthoritySignature,
+    type AuthoritySignatureArgs,
+} from '../types';
 
-export const EXECUTE_DISCRIMINATOR = 0;
+export const EXECUTE_DISCRIMINATOR = 3;
 
 export function getExecuteDiscriminatorBytes(): ReadonlyUint8Array {
     return getU8Encoder().encode(EXECUTE_DISCRIMINATOR);
 }
 
 export type ExecuteInstruction<
-    TProgram extends string = typeof MESSAGE_EXECUTOR_PROGRAM_ADDRESS,
-    TAccountNonceAuthority extends string | AccountMeta<string> = string,
-    TAccountNonceAccount extends string | AccountMeta<string> = string,
-    TAccountNonceProgram extends string | AccountMeta<string> = 'Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91',
-    TAccountTransitionSigner extends string | AccountMeta<string> = 'EjCSGNbrrM7YJBwR9iqnrb87L1TYHfUtZ5L4gwQjWLFg',
+    TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
     TRemainingAccounts extends readonly AccountMeta<string>[] = [],
-> = Instruction<TProgram> &
-    InstructionWithData<ReadonlyUint8Array> &
-    InstructionWithAccounts<
-        [
-            TAccountNonceAuthority extends string
-                ? ReadonlySignerAccount<TAccountNonceAuthority> & AccountSignerMeta<TAccountNonceAuthority>
-                : TAccountNonceAuthority,
-            TAccountNonceAccount extends string ? WritableAccount<TAccountNonceAccount> : TAccountNonceAccount,
-            TAccountNonceProgram extends string ? ReadonlyAccount<TAccountNonceProgram> : TAccountNonceProgram,
-            TAccountTransitionSigner extends string
-                ? ReadonlyAccount<TAccountTransitionSigner>
-                : TAccountTransitionSigner,
-            ...TRemainingAccounts,
-        ]
-    >;
+> = Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array> & InstructionWithAccounts<TRemainingAccounts>;
 
-export type ExecuteInstructionData = { discriminator: number; message: ReadonlyUint8Array };
+export type ExecuteInstructionData = {
+    discriminator: number;
+    signatures: Array<AuthoritySignature>;
+    relaySigners: Array<number>;
+    header: { numRequiredSignatures: number; numReadonlySignedAccounts: number; numReadonlyUnsignedAccounts: number };
+    expectedNonce: Address;
+    instructions: Array<{ programIdIndex: number; accounts: Array<number>; data: ReadonlyUint8Array }>;
+};
 
-export type ExecuteInstructionDataArgs = { message: ReadonlyUint8Array };
+export type ExecuteInstructionDataArgs = {
+    signatures: Array<AuthoritySignatureArgs>;
+    relaySigners: Array<number>;
+    header: { numRequiredSignatures: number; numReadonlySignedAccounts: number; numReadonlyUnsignedAccounts: number };
+    expectedNonce: Address | HasAddress;
+    instructions: Array<{ programIdIndex: number; accounts: Array<number>; data: ReadonlyUint8Array }>;
+};
 
 export function getExecuteInstructionDataEncoder(): Encoder<ExecuteInstructionDataArgs> {
     return transformEncoder(
         getStructEncoder([
             ['discriminator', getU8Encoder()],
-            ['message', getBytesEncoder()],
+            ['signatures', getArrayEncoder(getAuthoritySignatureEncoder(), { size: getU8Encoder() })],
+            ['relaySigners', getArrayEncoder(getU8Encoder(), { size: getU8Encoder() })],
+            [
+                'header',
+                getStructEncoder([
+                    ['numRequiredSignatures', getU8Encoder()],
+                    ['numReadonlySignedAccounts', getU8Encoder()],
+                    ['numReadonlyUnsignedAccounts', getU8Encoder()],
+                ]),
+            ],
+            ['expectedNonce', getAddressEncoder()],
+            [
+                'instructions',
+                getArrayEncoder(
+                    getStructEncoder([
+                        ['programIdIndex', getU8Encoder()],
+                        ['accounts', getArrayEncoder(getU8Encoder(), { size: getShortU16Encoder() })],
+                        ['data', addEncoderSizePrefix(getBytesEncoder(), getShortU16Encoder())],
+                    ]),
+                    { size: getU8Encoder() },
+                ),
+            ],
         ]),
         value => ({ ...value, discriminator: EXECUTE_DISCRIMINATOR }),
     );
@@ -88,7 +105,28 @@ export function getExecuteInstructionDataEncoder(): Encoder<ExecuteInstructionDa
 export function getExecuteInstructionDataDecoder(): Decoder<ExecuteInstructionData> {
     return getStructDecoder([
         ['discriminator', getU8Decoder()],
-        ['message', getBytesDecoder()],
+        ['signatures', getArrayDecoder(getAuthoritySignatureDecoder(), { size: getU8Decoder() })],
+        ['relaySigners', getArrayDecoder(getU8Decoder(), { size: getU8Decoder() })],
+        [
+            'header',
+            getStructDecoder([
+                ['numRequiredSignatures', getU8Decoder()],
+                ['numReadonlySignedAccounts', getU8Decoder()],
+                ['numReadonlyUnsignedAccounts', getU8Decoder()],
+            ]),
+        ],
+        ['expectedNonce', getAddressDecoder()],
+        [
+            'instructions',
+            getArrayDecoder(
+                getStructDecoder([
+                    ['programIdIndex', getU8Decoder()],
+                    ['accounts', getArrayDecoder(getU8Decoder(), { size: getShortU16Decoder() })],
+                    ['data', addDecoderSizePrefix(getBytesDecoder(), getShortU16Decoder())],
+                ]),
+                { size: getU8Decoder() },
+            ),
+        ],
     ]);
 }
 
@@ -96,139 +134,56 @@ export function getExecuteInstructionDataCodec(): Codec<ExecuteInstructionDataAr
     return combineCodec(getExecuteInstructionDataEncoder(), getExecuteInstructionDataDecoder());
 }
 
-export type ExecuteInput<
-    TAccountNonceAuthority extends InstructionSignerInput = InstructionSignerInput,
-    TAccountNonceAccount extends InstructionAccountInput = InstructionAccountInput,
-    TAccountNonceProgram extends InstructionAccountInput = InstructionAccountInput,
-    TAccountTransitionSigner extends InstructionAccountInput = InstructionAccountInput,
-> = {
-    /** Authority signer for the nonce account */
-    nonceAuthority: TAccountNonceAuthority;
-    /** Nonce account consumed for replay protection */
-    nonceAccount: TAccountNonceAccount;
-    /** SPL Nonce program */
-    nonceProgram?: TAccountNonceProgram;
-    /** Executor transition signer */
-    transitionSigner?: TAccountTransitionSigner;
-    message: ExecuteInstructionDataArgs['message'];
+export type ExecuteInstructionExtraArgs = {
+    /** One address for each key in the signed v1 message's account-key list, in message header order. */
+    accountKeys: Array<Address | HasAddress>;
+};
+
+export type ExecuteInput = {
+    signatures: ExecuteInstructionDataArgs['signatures'];
+    relaySigners: ExecuteInstructionDataArgs['relaySigners'];
+    header: ExecuteInstructionDataArgs['header'];
+    expectedNonce: ExecuteInstructionDataArgs['expectedNonce'];
+    instructions: ExecuteInstructionDataArgs['instructions'];
+    accountKeys: ExecuteInstructionExtraArgs['accountKeys'];
 };
 
 export function getExecuteInstruction<
-    TAccountNonceAuthority extends InstructionSignerInput,
-    TAccountNonceAccount extends InstructionAccountInput,
-    TAccountNonceProgram extends InstructionAccountInput,
-    TAccountTransitionSigner extends InstructionAccountInput,
-    TProgramAddress extends Address = typeof MESSAGE_EXECUTOR_PROGRAM_ADDRESS,
+    TProgramAddress extends Address = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS,
 >(
-    input: ExecuteInput<TAccountNonceAuthority, TAccountNonceAccount, TAccountNonceProgram, TAccountTransitionSigner>,
+    input: ExecuteInput,
     config?: { programAddress?: TProgramAddress | { readonly address: TProgramAddress } },
-): ExecuteInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<TAccountNonceAuthority, InstructionAccountInputAddress<TAccountNonceAuthority>>,
-    ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
-    ResolvedInstructionAccountMeta<TAccountNonceProgram, InstructionAccountInputAddress<TAccountNonceProgram>>,
-    ResolvedInstructionAccountMeta<TAccountTransitionSigner, InstructionAccountInputAddress<TAccountTransitionSigner>>
-> {
+): ExecuteInstruction<TProgramAddress> {
     // Program address.
-    const programAddressInput = config?.programAddress ?? MESSAGE_EXECUTOR_PROGRAM_ADDRESS;
+    const programAddressInput = config?.programAddress ?? ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS;
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
-
-    // Account meta helper.
-    const getAccountMeta = getAccountMetaFactory(programAddress, 'programId');
-
-    // Original accounts.
-    const originalAccounts = {
-        nonceAuthority: { value: input.nonceAuthority ?? null, isSigner: true, isWritable: false },
-        nonceAccount: { value: input.nonceAccount ?? null, isSigner: false, isWritable: true },
-        nonceProgram: { value: input.nonceProgram ?? null, isSigner: false, isWritable: false },
-        transitionSigner: { value: input.transitionSigner ?? null, isSigner: false, isWritable: false },
-    };
-    const accounts = originalAccounts as Record<keyof typeof originalAccounts, ResolvedInstructionAccount>;
 
     // Original args.
     const args = { ...input };
 
     // Resolver scope.
-    const resolverScope = { programAddress, accounts, args };
-
-    // Resolve default values.
-    if (!accounts.nonceProgram.value) {
-        accounts.nonceProgram.value =
-            'Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91' as Address<'Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91'>;
-    }
-    if (!accounts.transitionSigner.value) {
-        accounts.transitionSigner.value =
-            'EjCSGNbrrM7YJBwR9iqnrb87L1TYHfUtZ5L4gwQjWLFg' as Address<'EjCSGNbrrM7YJBwR9iqnrb87L1TYHfUtZ5L4gwQjWLFg'>;
-    }
+    const resolverScope = { programAddress, args };
 
     // Remaining accounts.
     const remainingAccounts: AccountMeta[] = resolveExecutionMessageAccounts(resolverScope);
 
     return Object.freeze({
-        accounts: [
-            getAccountMeta('nonceAuthority', accounts.nonceAuthority),
-            getAccountMeta('nonceAccount', accounts.nonceAccount),
-            getAccountMeta('nonceProgram', accounts.nonceProgram),
-            getAccountMeta('transitionSigner', accounts.transitionSigner),
-            ...remainingAccounts,
-        ],
+        accounts: remainingAccounts,
         data: getExecuteInstructionDataEncoder().encode(args as ExecuteInstructionDataArgs),
         programAddress,
-    } as ExecuteInstruction<
-        TProgramAddress,
-        ResolvedInstructionAccountMeta<TAccountNonceAuthority, InstructionAccountInputAddress<TAccountNonceAuthority>>,
-        ResolvedInstructionAccountMeta<TAccountNonceAccount, InstructionAccountInputAddress<TAccountNonceAccount>>,
-        ResolvedInstructionAccountMeta<TAccountNonceProgram, InstructionAccountInputAddress<TAccountNonceProgram>>,
-        ResolvedInstructionAccountMeta<
-            TAccountTransitionSigner,
-            InstructionAccountInputAddress<TAccountTransitionSigner>
-        >
-    >);
+    } as ExecuteInstruction<TProgramAddress>);
 }
 
-export type ParsedExecuteInstruction<
-    TProgram extends string = typeof MESSAGE_EXECUTOR_PROGRAM_ADDRESS,
-    TAccountMetas extends readonly AccountMeta[] = readonly AccountMeta[],
-> = {
+export type ParsedExecuteInstruction<TProgram extends string = typeof ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS> = {
     programAddress: Address<TProgram>;
-    accounts: {
-        /** Authority signer for the nonce account */
-        nonceAuthority: TAccountMetas[0];
-        /** Nonce account consumed for replay protection */
-        nonceAccount: TAccountMetas[1];
-        /** SPL Nonce program */
-        nonceProgram: TAccountMetas[2];
-        /** Executor transition signer */
-        transitionSigner: TAccountMetas[3];
-    };
     data: ExecuteInstructionData;
 };
 
-export function parseExecuteInstruction<TProgram extends string, TAccountMetas extends readonly AccountMeta[]>(
-    instruction: Instruction<TProgram> &
-        InstructionWithAccounts<TAccountMetas> &
-        InstructionWithData<ReadonlyUint8Array>,
-): ParsedExecuteInstruction<TProgram, TAccountMetas> {
-    if (instruction.accounts.length < 4) {
-        throw new SolanaError(SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS, {
-            actualAccountMetas: instruction.accounts.length,
-            expectedAccountMetas: 4,
-        });
-    }
-    let accountIndex = 0;
-    const getNextAccount = () => {
-        const accountMeta = (instruction.accounts as TAccountMetas)[accountIndex]!;
-        accountIndex += 1;
-        return accountMeta;
-    };
+export function parseExecuteInstruction<TProgram extends string>(
+    instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
+): ParsedExecuteInstruction<TProgram> {
     return {
         programAddress: instruction.programAddress,
-        accounts: {
-            nonceAuthority: getNextAccount(),
-            nonceAccount: getNextAccount(),
-            nonceProgram: getNextAccount(),
-            transitionSigner: getNextAccount(),
-        },
         data: getExecuteInstructionDataDecoder().decode(instruction.data),
     };
 }
