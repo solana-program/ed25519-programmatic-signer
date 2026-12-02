@@ -4,7 +4,6 @@
 use {
     crate::executor_policy,
     alloc::{collections::BTreeSet, vec::Vec},
-    brine_ed25519::hasher::Sha512,
     pinocchio::{
         AccountView, Address, ProgramResult,
         cpi::{Seed, Signer, invoke_signed_with_slice},
@@ -163,12 +162,8 @@ fn verify_authority_signatures<'a>(
         };
 
         // Verify the signer signed the authorization message
-        brine_ed25519::verify_with_hasher_strict::<Sha512>(
-            signer,
-            signature.as_array(),
-            &[message_bytes.as_slice()],
-        )
-        .map_err(|_| Error::InvalidSignature)?;
+        brine_ed25519::verify_strict(signer, signature.as_array(), &[message_bytes.as_slice()])
+            .map_err(|_| Error::InvalidSignature)?;
         verified.push(signer);
     }
 

@@ -40,7 +40,7 @@ fn rejects_invalid_ed25519_signature() {
 fn rejects_forged_identity_key_signature() {
     // Non-strict Ed25519 verification accepts a forged signature for any message when the public
     // key is the identity point (`[1, 0, ...]`), the first 32 signature bytes are the base point,
-    // and the last 32 bytes are `1`. This confirms we call `verify_with_hasher_strict`.
+    // and the last 32 bytes are `1`. This confirms we call `verify_strict`.
     let mut identity = [0u8; 32];
     identity[0] = 1;
 
