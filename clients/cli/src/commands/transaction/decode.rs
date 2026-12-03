@@ -1,9 +1,21 @@
 use {
     anyhow::{Context, Result, bail, ensure},
     base64::{Engine, prelude::BASE64_STANDARD},
+    solana_instruction::{AccountMeta, Instruction},
     solana_message::{VersionedMessage, v1},
     solana_sanitize::Sanitize,
+    spl_programmatic_signer_core::instruction::Instruction as CoreInstruction,
+    std::collections::BTreeSet,
 };
+
+pub(super) fn is_allowed_self_instruction(data: &[u8]) -> bool {
+    matches!(
+        CoreInstruction::<()>::try_from_bytes(data),
+        Ok(CoreInstruction::InitializeNonce
+            | CoreInstruction::WithdrawNonce { .. }
+            | CoreInstruction::CloseNonce)
+    )
+}
 
 /// Decode and sanitize a base64-encoded message. `name` describes the message in errors.
 pub(super) fn read_message(input: &str, name: &str) -> Result<VersionedMessage> {
@@ -18,9 +30,9 @@ pub(super) fn read_message(input: &str, name: &str) -> Result<VersionedMessage> 
     Ok(message)
 }
 
-/// Read an execution message the executor can invoke. Transaction config fields only apply to
-/// top-level transactions, so they are rejected unless `strip_transaction_config` is set, in
-/// which case they are cleared.
+/// Read an execution message whose payload instructions `Execute` can invoke. Transaction config
+/// fields only apply to top-level transactions, so they are rejected unless
+/// `strip_transaction_config` is set, in which case they are cleared.
 pub(super) fn read_execution_message(
     input: &str,
     strip_transaction_config: bool,
@@ -32,12 +44,11 @@ pub(super) fn read_execution_message(
     validate_execution_message(message)
 }
 
-/// Check that an execution message is one the executor can invoke, in the executor's order.
-/// Sanitizes it, since a message decoded from `Execute` instruction data is not sanitized with
-/// the authorization message. Sanitizing a v1 message also rejects duplicate account keys.
+/// Check that a message can be built into an execution message and invoked via CPI.
+/// Sanitizing a v1 message also rejects duplicate account keys.
 pub(super) fn validate_execution_message(message: VersionedMessage) -> Result<v1::Message> {
     let VersionedMessage::V1(message) = message else {
-        bail!("the executor supports only v1 execution messages");
+        bail!("the program supports only v1 execution messages");
     };
     message.sanitize().context("invalid execution message")?;
     ensure!(
@@ -48,22 +59,48 @@ pub(super) fn validate_execution_message(message: VersionedMessage) -> Result<v1
     ensure!(
         !message.instructions.iter().any(|ix| {
             message.account_keys.get(usize::from(ix.program_id_index))
-                == Some(&spl_message_executor_interface::ID)
+                == Some(&spl_ed25519_programmatic_signer_interface::ID)
+                && !is_allowed_self_instruction(&ix.data)
         }),
-        "execution message must not invoke the executor program. A nested Execute would run \
-         another execution message with the same signers"
+        "execution message must not invoke Execute or ConsumeNonce on the programmatic signer \
+         program"
     );
     Ok(message)
 }
 
-/// Read an authorization message the signer program accepts.
+/// Read a v1 authorization message that `Execute` accepts.
 pub(super) fn read_authorization_message(input: &str) -> Result<v1::Message> {
     let VersionedMessage::V1(message) = read_message(input, "authorization message")? else {
-        bail!("the signer program supports only v1 authorization messages");
+        bail!("the program supports only v1 authorization messages");
     };
     ensure!(
         message.config == v1::TransactionConfig::default(),
         "authorization message must not set transaction config fields"
     );
     Ok(message)
+}
+
+/// Reconstruct [`Instruction`] values from a sanitized `v1::Message`.
+pub(super) fn decompile_instructions(message: &v1::Message) -> Vec<Instruction> {
+    message
+        .instructions
+        .iter()
+        .map(|ix| Instruction {
+            program_id: message.account_keys[usize::from(ix.program_id_index)],
+            accounts: ix
+                .accounts
+                .iter()
+                .map(|&index| {
+                    let idx = usize::from(index);
+                    AccountMeta {
+                        pubkey: message.account_keys[idx],
+                        is_signer: message.is_signer(idx),
+                        is_writable: message
+                            .is_maybe_writable_with_reserved_addresses(idx, None::<&BTreeSet<_>>),
+                    }
+                })
+                .collect(),
+            data: ix.data.clone(),
+        })
+        .collect()
 }

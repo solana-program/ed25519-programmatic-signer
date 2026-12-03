@@ -183,6 +183,25 @@ pub async fn simulates_promoted_and_forwarded_signers(env: &TestEnv) {
     ]);
     let show: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
     assert_eq!(show["nonce"], test.nonce.to_string());
+
+    // Passing `--fee-payer` as an address-only pubkey works without a local keypair.
+    let address_only_fee_payer = env.payer_address.as_str();
+    let address_only = simulate(
+        env,
+        &test,
+        &execution_message,
+        &[
+            "--signing-pubkey",
+            &for_authority,
+            "--fee-payer",
+            address_only_fee_payer,
+        ],
+    );
+    assert!(
+        address_only.status.success(),
+        "{}",
+        String::from_utf8_lossy(&address_only.stderr)
+    );
 }
 
 pub async fn prints_verbose_simulation_result(env: &TestEnv) {
@@ -256,7 +275,7 @@ pub async fn prints_verbose_simulation_result(env: &TestEnv) {
     );
     assert_eq!(
         accounts[&test.nonce_account]["owner"],
-        spl_nonce_interface::id().to_string()
+        spl_ed25519_programmatic_signer_interface::id().to_string()
     );
 }
 
@@ -592,19 +611,17 @@ pub async fn simulates_at_relay_cpi_depth(env: &TestEnv) {
             log.contains(" invoke [").then_some(log)
         })
         .collect::<Vec<_>>();
-    // The relay transaction's Submit invokes Execute, which advances the nonce and then runs the
-    // execution message, so its instructions run at the same depth as in a real submission.
+    // The relay transaction's Execute advances the nonce in place and invokes payload instructions
+    // via CPI, so they run at the exact same depth as in a real submission.
     assert_eq!(
         invocations,
         [
-            format!("Program {} invoke [1]", spl_ed25519_signer_client::id()),
+            format!(
+                "Program {} invoke [1]",
+                spl_ed25519_programmatic_signer_interface::id()
+            ),
             format!(
                 "Program {} invoke [2]",
-                spl_message_executor_interface::id()
-            ),
-            format!("Program {} invoke [3]", spl_nonce_interface::id()),
-            format!(
-                "Program {} invoke [3]",
                 solana_system_interface::program::id()
             ),
         ]

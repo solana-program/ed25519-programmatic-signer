@@ -259,35 +259,35 @@ fn main() -> ExitCode {
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             simulates_promoted_and_forwarded_signers,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(simulates_token_transfer, env, runtime_handle),
-        ignored_async_trial!(simulates_token_authority_changes_token, env, runtime_handle),
-        ignored_async_trial!(
+        async_trial!(simulates_token_transfer, env, runtime_handle),
+        async_trial!(simulates_token_authority_changes_token, env, runtime_handle),
+        async_trial!(
             simulates_token_authority_changes_token_2022,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             simulates_upgradeable_loader_authority_changes,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(
+        async_trial!(
             simulates_durable_nonce_authority_change,
             env,
             runtime_handle
         ),
-        ignored_async_trial!(reports_created_and_closed_accounts, env, runtime_handle),
-        ignored_async_trial!(parses_scaled_ui_amount_token_accounts, env, runtime_handle),
-        ignored_async_trial!(simulates_at_relay_cpi_depth, env, runtime_handle),
-        ignored_async_trial!(prints_verbose_simulation_result, env, runtime_handle),
-        ignored_async_trial!(reports_failed_simulation_logs, env, runtime_handle),
-        ignored_async_trial!(rejects_stale_nonce_hash, env, runtime_handle),
-        ignored_async_trial!(
+        async_trial!(reports_created_and_closed_accounts, env, runtime_handle),
+        async_trial!(parses_scaled_ui_amount_token_accounts, env, runtime_handle),
+        async_trial!(simulates_at_relay_cpi_depth, env, runtime_handle),
+        async_trial!(prints_verbose_simulation_result, env, runtime_handle),
+        async_trial!(reports_failed_simulation_logs, env, runtime_handle),
+        async_trial!(rejects_stale_nonce_hash, env, runtime_handle),
+        async_trial!(
             rejects_transaction_over_transaction_size,
             env,
             runtime_handle
@@ -318,9 +318,9 @@ fn main() -> ExitCode {
         ignored_async_trial!(migrates_several_stake_authority_types, env, runtime_handle),
         ignored_async_trial!(rejects_invalid_stake_migrations, env, runtime_handle),
         ignored_async_trial!(migrates_vote_withdrawer_to_new_owner, env, runtime_handle),
-        ignored_async_trial!(simulates_vote_withdrawer_migration, env, runtime_handle),
-        ignored_async_trial!(simulates_vote_voter_change, env, runtime_handle),
-        ignored_async_trial!(simulates_vote_identity_change, env, runtime_handle),
+        async_trial!(simulates_vote_withdrawer_migration, env, runtime_handle),
+        async_trial!(simulates_vote_voter_change, env, runtime_handle),
+        async_trial!(simulates_vote_identity_change, env, runtime_handle),
         ignored_async_trial!(
             migrates_vote_withdrawer_between_programmatic_signers,
             env,
