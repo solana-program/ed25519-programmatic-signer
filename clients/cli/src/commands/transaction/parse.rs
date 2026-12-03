@@ -6,11 +6,11 @@ use {
         Encodable, UiInstruction, UiMessage, UiParsedInstruction, UiTransactionEncoding,
         parse_instruction::ParsedInstruction,
     },
-    spl_nonce_interface::instruction::Instruction as NonceInstruction,
+    spl_ed25519_programmatic_signer_interface::instruction::Instruction as ProgramInstruction,
 };
 
-/// Encode an execution message as parsed JSON. On top of the programs `jsonParsed` decodes, this
-/// decodes SPL Nonce instructions. Instructions for any other program stay partially decoded.
+/// Encode a v1 message as `jsonParsed`, also decoding nonce instructions for the programmatic
+/// signer program. Unrecognized instructions stay partially decoded.
 pub(super) fn encode_execution_message(message: &v1::Message) -> UiMessage {
     let mut encoded = message.encode(UiTransactionEncoding::JsonParsed);
     if let UiMessage::Parsed(parsed) = &mut encoded {
@@ -49,8 +49,8 @@ pub(super) fn undecoded_instructions(encoded: &UiMessage) -> Vec<usize> {
         .collect()
 }
 
-/// Decode an SPL Nonce instruction in the shape `jsonParsed` uses for builtin programs, or `None`
-/// if the instruction is for another program or is malformed.
+/// Decode a nonce instruction for the programmatic signer program into `jsonParsed` format.
+/// Returns `None` for other programs, `Execute`, or malformed instructions.
 fn parse_nonce(
     message: &v1::Message,
     instruction: &CompiledInstruction,
@@ -63,33 +63,20 @@ fn parse_nonce(
     let program_id = message
         .account_keys
         .get(usize::from(instruction.program_id_index))?;
-    if *program_id != spl_nonce_interface::ID {
+    if *program_id != spl_ed25519_programmatic_signer_interface::id() {
         return None;
     }
-    let parsed = match NonceInstruction::try_from_bytes(&instruction.data).ok()? {
-        NonceInstruction::Initialize => json!({
-            "type": "initialize",
+    let parsed = match ProgramInstruction::try_from_bytes(&instruction.data).ok()? {
+        ProgramInstruction::InitializeNonce => json!({
+            "type": "initializeNonce",
             "info": {
                 "nonceAccount": account(0)?.to_string(),
                 "authority": account(1)?.to_string(),
                 "slotHashesSysvar": account(2)?.to_string(),
             },
         }),
-        NonceInstruction::Advance {
-            current_nonce,
-            transition_commitment,
-        } => json!({
-            "type": "advance",
-            "info": {
-                "authority": account(0)?.to_string(),
-                "transitionSigner": account(1)?.to_string(),
-                "nonceAccount": account(2)?.to_string(),
-                "currentNonce": current_nonce.to_string(),
-                "transitionCommitment": transition_commitment.to_string(),
-            },
-        }),
-        NonceInstruction::Withdraw { lamports } => json!({
-            "type": "withdraw",
+        ProgramInstruction::WithdrawNonce { lamports } => json!({
+            "type": "withdrawNonce",
             "info": {
                 "authority": account(0)?.to_string(),
                 "nonceAccount": account(1)?.to_string(),
@@ -97,9 +84,25 @@ fn parse_nonce(
                 "lamports": lamports,
             },
         }),
+        ProgramInstruction::CloseNonce => json!({
+            "type": "closeNonce",
+            "info": {
+                "authority": account(0)?.to_string(),
+                "nonceAccount": account(1)?.to_string(),
+                "destination": account(2)?.to_string(),
+            },
+        }),
+        ProgramInstruction::ConsumeNonce => json!({
+            "type": "consumeNonce",
+            "info": {
+                "authority": account(0)?.to_string(),
+                "nonceAccount": account(1)?.to_string(),
+            },
+        }),
+        ProgramInstruction::Execute { .. } => return None,
     };
     Some(ParsedInstruction {
-        program: "spl-nonce".into(),
+        program: "spl-ed25519-programmatic-signer".into(),
         program_id: program_id.to_string(),
         parsed,
         stack_height,

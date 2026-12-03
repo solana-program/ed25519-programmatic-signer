@@ -1,5 +1,8 @@
 use {
-    crate::common::helpers::{run_psigner, run_psigner_with_input},
+    crate::common::{
+        execute::build_execution_message_with_relay_signers,
+        helpers::{run_psigner, run_psigner_with_input},
+    },
     base64::{Engine, prelude::BASE64_STANDARD},
     solana_address::Address,
     solana_cli_config::Config as SolanaConfig,
@@ -7,15 +10,15 @@ use {
     solana_instruction::AccountMeta,
     solana_keypair::{Keypair, write_keypair_file},
     solana_message::{VersionedMessage, legacy, v0, v1},
+    solana_sha256_hasher::hash,
     solana_signature::Signature,
     solana_signer::Signer,
     solana_system_interface::instruction::transfer,
-    spl_ed25519_signer_client::{ProgrammaticSigner, message::authorization_message},
-    spl_message_executor_client::instruction::execute,
-    spl_message_executor_interface::instruction::{
-        Instruction as ExecutorInstruction, derive_transition_commitment,
+    spl_programmatic_signer_core::{
+        instruction::{Instruction, close_nonce, initialize_nonce, withdraw_nonce},
+        pda::ProgrammaticSigner,
+        state::Nonce,
     },
-    spl_nonce_interface::state::Nonce,
     std::{fs, str::FromStr},
     tempfile::TempDir,
     test_case::test_case,
@@ -59,7 +62,7 @@ impl SignTestEnv {
         .save(&config)
         .unwrap();
         let pda = ProgrammaticSigner::derive_address(
-            &spl_ed25519_signer_client::id(),
+            &spl_ed25519_programmatic_signer_interface::id(),
             &authority.pubkey(),
         );
         let execution_message = v1::Message::try_compile_with_config(
@@ -86,9 +89,11 @@ impl SignTestEnv {
 
     fn add_nonce_authority(&mut self, authority: Address) {
         self.authorities.push(authority.to_string());
-        self.nonce_authority =
-            ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), &authority)
-                .to_string();
+        self.nonce_authority = ProgrammaticSigner::derive_address(
+            &spl_ed25519_programmatic_signer_interface::id(),
+            &authority,
+        )
+        .to_string();
     }
 
     fn args<'a>(&'a self, extra: &[&'a str]) -> Vec<&'a str> {
@@ -97,7 +102,7 @@ impl SignTestEnv {
             &self.config,
             "transaction",
             "sign",
-            "--execution-message",
+            "--message",
             &self.encoded,
             "--nonce-account",
             &self.nonce_account,
@@ -114,21 +119,20 @@ impl SignTestEnv {
     }
 
     fn expected(&self, authorities: &[Address]) -> VersionedMessage {
-        let mut execution_message = self.execution_message.clone();
-        execution_message.lifetime_specifier = self.nonce_hash.parse().unwrap();
-        let mut authorities = authorities.to_vec();
-        authorities.sort_unstable();
-        authorities.dedup();
-        VersionedMessage::V1(
-            authorization_message(
-                &execute(
-                    &self.nonce_account.parse().unwrap(),
-                    &self.nonce_authority.parse().unwrap(),
-                    &execution_message,
-                ),
-                &authorities,
-            )
-            .unwrap(),
+        self.expected_with_relay_signers(authorities, &[])
+    }
+
+    fn expected_with_relay_signers(
+        &self,
+        authorities: &[Address],
+        required_relay_signers: &[Address],
+    ) -> VersionedMessage {
+        build_execution_message_with_relay_signers(
+            &self.nonce_execution_message(),
+            &self.nonce_account.parse().unwrap(),
+            &self.nonce_authority.parse().unwrap(),
+            authorities,
+            required_relay_signers,
         )
     }
 
@@ -154,7 +158,10 @@ impl SignTestEnv {
         );
         let blockhash = Hash::new_from_array([7; 32]).to_string();
         let encoded = BASE64_STANDARD.encode(&authorization_message);
-        let output = run_psigner(&[
+        let authority_forwarded = self.execution_message.account_keys
+            [..usize::from(self.execution_message.header.num_required_signatures)]
+            .contains(&self.authority.pubkey());
+        let mut args = vec![
             "-C",
             &self.config,
             "transaction",
@@ -173,7 +180,11 @@ impl SignTestEnv {
             "--yes",
             "--output",
             "json",
-        ]);
+        ];
+        if authority_forwarded {
+            args.extend(["--relay-signer", &self.keypair_file]);
+        }
+        let output = run_psigner(&args);
         assert!(
             output.status.success(),
             "{}",
@@ -192,8 +203,13 @@ impl SignTestEnv {
     }
 
     /// Pad the execution message so the smallest relay transaction for its authorization message
-    /// is `size` bytes. Padding grows the relay transaction byte for byte.
+    /// is `size` bytes. Starts past the 128-byte `short_u16` length threshold so additional
+    /// padding grows the relay transaction byte for byte.
     fn set_relay_transaction_size(&mut self, size: usize) {
+        if self.execution_message.instructions[0].data.len() < 128 {
+            self.execution_message.instructions[0].data.resize(128, 0);
+            self.encoded = BASE64_STANDARD.encode(self.execution_message.serialize());
+        }
         let padding = size.checked_sub(self.relay_transaction_size()).unwrap();
         let current = self.execution_message.serialize().len();
         self.set_execution_message_size(current.checked_add(padding).unwrap());
@@ -206,19 +222,26 @@ impl SignTestEnv {
             .collect()
     }
 
-    /// The nonce value after the executor runs the execution message, derived independently of
+    /// The nonce value after `Execute` runs the authorization message, derived independently of
     /// the CLI.
     fn next_nonce(&self) -> String {
-        let execution_message = self.nonce_execution_message();
+        self.next_nonce_with_relay_signers(&[])
+    }
+
+    fn next_nonce_with_relay_signers(&self, required_relay_signers: &[Address]) -> String {
+        let VersionedMessage::V1(authorization_message) =
+            self.expected_with_relay_signers(&self.authority_addresses(), required_relay_signers)
+        else {
+            panic!("expected a v1 authorization message");
+        };
         Nonce {
-            nonce: execution_message.lifetime_specifier,
+            nonce: authorization_message.lifetime_specifier,
             ..Nonce::default()
         }
-        .derive_next_nonce(
-            &spl_nonce_interface::id(),
+        .derive_execute_nonce(
+            &spl_ed25519_programmatic_signer_interface::id(),
             &self.nonce_account.parse().unwrap(),
-            &spl_message_executor_interface::pda::TransitionSigner::ADDRESS,
-            &derive_transition_commitment(&VersionedMessage::V1(execution_message)),
+            &hash(&authorization_message.serialize()),
         )
         .to_string()
     }
@@ -230,20 +253,23 @@ impl SignTestEnv {
         execution_message
     }
 
-    fn execution_message_hash(&self) -> String {
-        VersionedMessage::hash_raw_message(&self.nonce_execution_message().serialize()).to_string()
+    /// The display output's nonce values, message hash, and execution message, after the signer
+    /// and timestamp lines.
+    fn display_footer(&self, execution_message: &VersionedMessage) -> String {
+        self.display_footer_with_next_nonce(execution_message, &self.next_nonce())
     }
 
-    /// The display output's nonce values, message hashes, and authorization message, after the
-    /// signer and timestamp lines.
-    fn display_footer(&self, authorization_message: &VersionedMessage) -> String {
-        let bytes = authorization_message.serialize();
+    fn display_footer_with_next_nonce(
+        &self,
+        execution_message: &VersionedMessage,
+        next_nonce: &str,
+    ) -> String {
+        let bytes = execution_message.serialize();
         format!(
             "Consumed nonce value: {}\nNext nonce value (after execution): {}\nExecution message \
-             hash: {}\nAuthorization message hash: {}\n\nAuthorization message (base64):\n{}\n",
+             hash: {}\n\nExecution message (base64):\n{}\n",
             self.nonce_hash,
-            self.next_nonce(),
-            self.execution_message_hash(),
+            next_nonce,
             VersionedMessage::hash_raw_message(&bytes),
             BASE64_STANDARD.encode(&bytes)
         )
@@ -316,7 +342,6 @@ fn strip_display_timestamp(stdout: &[u8]) -> String {
     rest.concat()
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn approval_display_matches_golden() {
     let env = SignTestEnv::new();
@@ -332,7 +357,6 @@ fn approval_display_matches_golden() {
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("json"; "json")]
 #[test_case("json-compact"; "compact")]
 fn signs_authorization_message_offline(format: &str) {
@@ -344,11 +368,10 @@ fn signs_authorization_message_offline(format: &str) {
     assert_eq!(
         take_timestamp(value.clone()),
         serde_json::json!({
-            "authorization_message": BASE64_STANDARD.encode(expected.serialize()),
-            "authorization_message_hash": VersionedMessage::hash_raw_message(
+            "execution_message": BASE64_STANDARD.encode(expected.serialize()),
+            "execution_message_hash": VersionedMessage::hash_raw_message(
                 &expected.serialize()
             ).to_string(),
-            "execution_message_hash": env.execution_message_hash(),
             "consumed_nonce": env.nonce_hash,
             "next_nonce": env.next_nonce(),
             "forwarded_signers": [],
@@ -360,38 +383,40 @@ fn signs_authorization_message_offline(format: &str) {
         })
     );
     let bytes = BASE64_STANDARD
-        .decode(value["authorization_message"].as_str().unwrap())
+        .decode(value["execution_message"].as_str().unwrap())
         .unwrap();
     let message: VersionedMessage = wincode::deserialize_exact(&bytes).unwrap();
-    assert_eq!(message.recent_blockhash(), &Hash::default());
-    let instruction = &message.instructions()[0];
     assert_eq!(
-        message.static_account_keys()[usize::from(instruction.accounts[0])],
+        message.recent_blockhash(),
+        &env.nonce_hash.parse::<Hash>().unwrap()
+    );
+    let consume_ix = &message.instructions()[0];
+    assert_eq!(
+        message.static_account_keys()[usize::from(consume_ix.program_id_index)],
+        spl_ed25519_programmatic_signer_interface::id()
+    );
+    assert_eq!(
+        Instruction::<()>::try_from_bytes(&consume_ix.data),
+        Ok(Instruction::ConsumeNonce)
+    );
+    assert_eq!(
+        message.static_account_keys()[usize::from(consume_ix.accounts[0])],
         env.nonce_authority.parse::<Address>().unwrap()
     );
-    let ExecutorInstruction::Execute(VersionedMessage::V1(execution_message)) =
-        ExecutorInstruction::try_from_bytes(&instruction.data).unwrap()
-    else {
-        panic!("expected a v1 execution message");
-    };
     assert_eq!(
-        execution_message.lifetime_specifier,
-        env.nonce_hash.parse::<Hash>().unwrap()
+        message.static_account_keys()[usize::from(consume_ix.accounts[1])],
+        env.nonce_account.parse::<Address>().unwrap()
     );
+    assert_eq!(message.instructions().len(), 2);
     assert_eq!(
-        execution_message.instructions,
-        env.execution_message.instructions
-    );
-    assert_eq!(
-        execution_message.account_keys,
-        env.execution_message.account_keys
+        message.instructions()[1].data,
+        env.execution_message.instructions[0].data
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains(&format!("Nonce authority: {}", env.nonce_authority)));
     assert!(stderr.contains("Nothing is submitted."));
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn multiple_signers_sign_the_same_message_and_duplicates_are_ignored() {
     let mut env = SignTestEnv::new();
@@ -416,7 +441,7 @@ fn multiple_signers_sign_the_same_message_and_duplicates_are_ignored() {
     assert_eq!(entries.len(), 2);
     let expected = env.expected(&[env.authority.pubkey(), second.pubkey()]);
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
     for (entry, key) in entries.iter().zip([&env.authority, &second]) {
@@ -426,7 +451,6 @@ fn multiple_signers_sign_the_same_message_and_duplicates_are_ignored() {
     }
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn explicit_signer_ignores_default_keypair_and_fee_payer() {
     let env = SignTestEnv::new();
@@ -453,7 +477,6 @@ fn explicit_signer_ignores_default_keypair_and_fee_payer() {
     ]));
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn quiet_preserves_json() {
     let env = SignTestEnv::new();
@@ -473,7 +496,6 @@ fn quiet_preserves_json() {
     assert!(quiet.stderr.is_empty());
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("y\n", true; "accept")]
 #[test_case("  YES  \n", true; "trimmed yes")]
 #[test_case("n\n", false; "decline")]
@@ -496,17 +518,15 @@ fn confirmation_is_required_even_when_quiet(answer: &str, approved: bool) {
     assert_eq!(output.stdout.is_empty(), !approved);
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
-#[test_case("!", "invalid base64 execution message"; "invalid base64")]
-#[test_case("", "invalid serialized execution message"; "empty")]
-#[test_case("AA==", "invalid serialized execution message"; "truncated")]
+#[test_case("!", "invalid base64 message"; "invalid base64")]
+#[test_case("", "invalid serialized message"; "empty")]
+#[test_case("AA==", "invalid serialized message"; "truncated")]
 fn rejects_invalid_encoding(encoded: &str, error: &str) {
     let mut env = SignTestEnv::new();
     env.encoded = encoded.into();
     env.reject(error);
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_trailing_bytes_before_loading_signer() {
     let mut env = SignTestEnv::new();
@@ -514,10 +534,9 @@ fn rejects_trailing_bytes_before_loading_signer() {
     bytes.push(0);
     env.encoded = BASE64_STANDARD.encode(bytes);
     env.break_keypair();
-    env.reject("invalid serialized execution message");
+    env.reject("invalid serialized message");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(|message| VersionedMessage::Legacy(legacy::Message {
     header: message.header,
     account_keys: message.account_keys.clone(),
@@ -534,23 +553,34 @@ fn rejects_trailing_bytes_before_loading_signer() {
 fn rejects_non_v1_execution_message(convert: fn(&v1::Message) -> VersionedMessage) {
     let mut env = SignTestEnv::new();
     env.encoded = BASE64_STANDARD.encode(convert(&env.execution_message).serialize());
-    env.reject("supports only v1 execution messages");
+    env.reject("supports only v1 messages");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
-#[test_case(|m| m.instructions[0].program_id_index = u8::MAX, "invalid execution message"; "bad index")]
-#[test_case(|m| m.account_keys[1] = m.account_keys[0], "invalid execution message"; "duplicate keys")]
-#[test_case(|m| { m.header.num_required_signatures = 127; }, "invalid execution message"; "bad header")]
+#[test_case(|m| m.instructions[0].program_id_index = u8::MAX, "invalid message"; "bad index")]
+#[test_case(|m| m.account_keys[1] = m.account_keys[0], "invalid message"; "duplicate keys")]
+#[test_case(|m| { m.header.num_required_signatures = 127; }, "invalid message"; "bad header")]
 #[test_case(
     |m| m.config = v1::TransactionConfig::default().with_compute_unit_limit(1),
-    "execution message must not set transaction config fields";
+    "message must not set transaction config fields";
     "transaction config"
 )]
 #[test_case(
-    |m| m.account_keys[usize::from(m.instructions[0].program_id_index)] =
-        spl_message_executor_interface::ID,
-    "execution message must not invoke the executor program";
-    "executor invocation"
+    |m| {
+        m.account_keys[usize::from(m.instructions[0].program_id_index)] =
+            spl_ed25519_programmatic_signer_interface::id();
+        m.instructions[0].data = vec![3];
+    },
+    "message invokes a disallowed or invalid instruction on the programmatic signer program";
+    "execute invocation"
+)]
+#[test_case(
+    |m| {
+        m.account_keys[usize::from(m.instructions[0].program_id_index)] =
+            spl_ed25519_programmatic_signer_interface::id();
+        m.instructions[0].data = wincode::serialize(&Instruction::<()>::ConsumeNonce).unwrap();
+    },
+    "message invokes a disallowed or invalid instruction on the programmatic signer program";
+    "consume nonce invocation"
 )]
 fn rejects_invalid_execution_message(mutate: fn(&mut v1::Message), error: &str) {
     let mut env = SignTestEnv::new();
@@ -590,8 +620,8 @@ fn rejects_relay_transaction_over_transaction_size_before_loading_signer(
     env.set_relay_transaction_size(v1::MAX_TRANSACTION_SIZE + 1);
     env.break_keypair();
     env.reject(&format!(
-        "the smallest relay transaction for this authorization message is {} bytes, which exceeds \
-         the v1 transaction size limit of {} bytes",
+        "the smallest relay transaction for this execution message is {} bytes, which exceeds the \
+         v1 transaction size limit of {} bytes",
         v1::MAX_TRANSACTION_SIZE + 1,
         v1::MAX_TRANSACTION_SIZE
     ));
@@ -619,12 +649,11 @@ fn signs_when_relay_transaction_is_at_transaction_size_limit(authority_forwarded
     );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(env.expected(&env.authority_addresses()).serialize())
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn strips_execution_message_transaction_config() {
     let mut env = SignTestEnv::new();
@@ -645,18 +674,17 @@ fn strips_execution_message_transaction_config() {
     // Matches the message built from the execution message without config.
     let expected = env.expected(&[env.authority.pubkey()]);
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
     assert_eq!(value["next_nonce"], env.next_nonce());
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_too_many_authorization_accounts() {
     let mut env = SignTestEnv::new();
     // The execution message sits at the v1 account limit, and the authorization message adds the
-    // nonce and executor accounts on top.
+    // nonce and programmatic signer accounts on top.
     let pda = env.execution_message.account_keys[0];
     let mut instruction = transfer(&pda, &Address::new_from_array([3; 32]), 1);
     // The system program takes the last account key.
@@ -680,7 +708,6 @@ fn rejects_too_many_authorization_accounts() {
     env.reject("too many addresses (max 64)");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn public_only_signer_cannot_emit_placeholder_signature() {
     let env = SignTestEnv::new();
@@ -697,7 +724,6 @@ fn public_only_signer_cannot_emit_placeholder_signature() {
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("account"; "nonce account")]
 #[test_case("hash"; "nonce hash")]
 #[test_case("authority"; "nonce authority outside execution message")]
@@ -719,13 +745,12 @@ fn signatures_bind_all_supplied_nonce_details(field: &str) {
     assert!(signature.verify(env.authority.pubkey().as_ref(), &expected.serialize()));
     assert!(!signature.verify(env.authority.pubkey().as_ref(), &original.serialize()));
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
     assert_eq!(value["next_nonce"], env.next_nonce());
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn next_nonce_commits_to_execution_message() {
     let mut env = SignTestEnv::new();
@@ -746,7 +771,6 @@ fn next_nonce_commits_to_execution_message() {
     assert_ne!(value["next_nonce"], original);
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn independent_signers_produce_identical_messages() {
     let mut env = SignTestEnv::new();
@@ -771,15 +795,13 @@ fn independent_signers_produce_identical_messages() {
     let bob_value: serde_json::Value = serde_json::from_slice(&bob_output.stdout).unwrap();
     assert_eq!(alice["signatures"].as_array().unwrap().len(), 1);
     assert_eq!(bob_value["signatures"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        alice["authorization_message"],
-        bob_value["authorization_message"]
-    );
+    assert_eq!(alice["execution_message"], bob_value["execution_message"]);
     let bytes = BASE64_STANDARD
-        .decode(alice["authorization_message"].as_str().unwrap())
+        .decode(alice["execution_message"].as_str().unwrap())
         .unwrap();
     let message: VersionedMessage = wincode::deserialize_exact(&bytes).unwrap();
-    assert_eq!(message.header().num_required_signatures, 2);
+    // 2 derived PDAs + 2 cold authorities.
+    assert_eq!(message.header().num_required_signatures, 4);
     for (entry, key) in [
         (&alice["signatures"][0], &env.authority),
         (&bob_value["signatures"][0], &bob),
@@ -790,7 +812,6 @@ fn independent_signers_produce_identical_messages() {
     }
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_signer_outside_explicit_authorities() {
     let mut env = SignTestEnv::new();
@@ -799,7 +820,6 @@ fn rejects_signer_outside_explicit_authorities() {
     env.reject("is not in the supplied --authority list");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn requires_explicit_authorities() {
     let mut env = SignTestEnv::new();
@@ -807,18 +827,17 @@ fn requires_explicit_authorities() {
     env.reject("--authority");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_too_many_authorities_before_loading_wallet() {
     let mut env = SignTestEnv::new();
-    env.authorities = (0..=v1::MAX_SIGNATURES)
+    // Each authority uses two signer slots (itself and its derived PDA).
+    env.authorities = (0..usize::from(v1::MAX_SIGNATURES) / 2 + 1)
         .map(|_| Address::new_unique().to_string())
         .collect();
     env.break_keypair();
     env.reject("too many required signers");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("y\n", true; "accept all")]
 #[test_case("n\n", false; "decline all")]
 #[test_case("", false; "eof declines all")]
@@ -872,7 +891,6 @@ fn multiple_signers_share_one_confirmation(answer: &str, approved: bool) {
     }
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "one signer")]
 #[test_case(true; "multiple signers")]
 fn default_display_shows_pairs_and_one_authorization_message(multiple: bool) {
@@ -913,7 +931,6 @@ fn default_display_shows_pairs_and_one_authorization_message(multiple: bool) {
     assert!(quiet.stderr.is_empty());
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn nonce_only_approval_includes_ordinary_execution_signers() {
     let mut env = SignTestEnv::new();
@@ -934,13 +951,15 @@ fn nonce_only_approval_includes_ordinary_execution_signers() {
     assert!(summary.contains(&format!(
         "Forwarded signers (sign at submission):\n  {execution_signer}"
     )));
-    let expected = env.expected(&[env.authority.pubkey(), execution_signer]);
+    let expected = env.expected(&[env.authority.pubkey()]);
+    // 1 derived PDA + 1 cold authority + 1 forwarded ordinary execution signer.
+    assert_eq!(expected.header().num_required_signatures, 3);
     assert_eq!(
         value["forwarded_signers"],
         serde_json::json!([execution_signer.to_string()])
     );
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
 
@@ -957,7 +976,6 @@ fn nonce_only_approval_includes_ordinary_execution_signers() {
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "unused PDA")]
 #[test_case(true; "non signer PDA")]
 fn rejects_authority_without_signer_role(pda_is_account: bool) {
@@ -978,19 +996,17 @@ fn rejects_authority_without_signer_role(pda_is_account: bool) {
     .unwrap();
     env.encoded = BASE64_STANDARD.encode(env.execution_message.serialize());
     env.break_keypair();
-    env.reject("is neither the nonce authority nor a signer on the execution message");
+    env.reject("is neither the nonce authority nor a signer on the message");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_unused_authority_even_when_only_valid_authority_signs_locally() {
     let mut env = SignTestEnv::new();
     env.authorities
         .push(Keypair::new_from_array([4; 32]).pubkey().to_string());
-    env.reject("is neither the nonce authority nor a signer on the execution message");
+    env.reject("is neither the nonce authority nor a signer on the message");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "nonce authority outside execution message")]
 #[test_case(true; "nonce authority also an execution message signer")]
 fn includes_ordinary_nonce_authority_once(also_execution_signer: bool) {
@@ -1015,14 +1031,15 @@ fn includes_ordinary_nonce_authority_once(also_execution_signer: bool) {
         run_psigner(&env.args(&["--signer", &env.keypair_file, "--yes", "--output", "json"]));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["signatures"].as_array().unwrap().len(), 1);
-    let expected = env.expected(&[env.authority.pubkey(), nonce_authority]);
-    assert_eq!(expected.header().num_required_signatures, 2);
+    let expected = env.expected(&[env.authority.pubkey()]);
+    // 1 derived PDA + 1 cold authority + 1 forwarded ordinary nonce authority.
+    assert_eq!(expected.header().num_required_signatures, 3);
     assert_eq!(
         value["forwarded_signers"],
         serde_json::json!([nonce_authority.to_string()])
     );
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
     let signature =
@@ -1030,7 +1047,6 @@ fn includes_ordinary_nonce_authority_once(also_execution_signer: bool) {
     assert!(signature.verify(env.authority.pubkey().as_ref(), &expected.serialize()));
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "authority is an execution message signer")]
 #[test_case(true; "authority is the nonce authority")]
 fn authority_used_directly_is_also_forwarded(is_nonce_authority: bool) {
@@ -1062,19 +1078,19 @@ fn authority_used_directly_is_also_forwarded(is_nonce_authority: bool) {
         "Forwarded signers (sign at submission):\n  {authority}"
     )));
     let expected = env.expected(&[authority]);
-    assert_eq!(expected.header().num_required_signatures, 1);
+    // 1 derived PDA + 1 dual-role authority.
+    assert_eq!(expected.header().num_required_signatures, 2);
     assert_eq!(value["signatures"][0]["address"], authority.to_string());
     assert_eq!(
         value["forwarded_signers"],
         serde_json::json!([authority.to_string()])
     );
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn required_relay_signer_gets_a_slot_without_being_forwarded() {
     let env = SignTestEnv::new();
@@ -1090,8 +1106,10 @@ fn required_relay_signer_gets_a_slot_without_being_forwarded() {
         &env.keypair_file,
         "--yes",
     ]);
-    let expected = env.expected(&[env.authority.pubkey(), required_relay_signer]);
-    assert_eq!(expected.header().num_required_signatures, 2);
+    let expected =
+        env.expected_with_relay_signers(&[env.authority.pubkey()], &[required_relay_signer]);
+    // 1 derived PDA + 1 cold authority + 1 required relay signer.
+    assert_eq!(expected.header().num_required_signatures, 3);
 
     let json_args = [args.as_slice(), &["--output", "json"]].concat();
     let output = run_psigner(&json_args);
@@ -1102,7 +1120,7 @@ fn required_relay_signer_gets_a_slot_without_being_forwarded() {
         serde_json::json!([address])
     );
     assert_eq!(
-        value["authorization_message"],
+        value["execution_message"],
         BASE64_STANDARD.encode(expected.serialize())
     );
     let summary = String::from_utf8(output.stderr).unwrap();
@@ -1111,6 +1129,7 @@ fn required_relay_signer_gets_a_slot_without_being_forwarded() {
     )));
 
     let display = run_psigner(&[args.as_slice(), &["--quiet"]].concat());
+    let expected_next_nonce = env.next_nonce_with_relay_signers(&[required_relay_signer]);
     assert_eq!(
         strip_display_timestamp(&display.stdout),
         format!(
@@ -1118,19 +1137,23 @@ fn required_relay_signer_gets_a_slot_without_being_forwarded() {
              {required_relay_signer}\n\n{}",
             env.authority.pubkey(),
             env.authority.sign_message(&expected.serialize()),
-            env.display_footer(&expected)
+            env.display_footer_with_next_nonce(&expected, &expected_next_nonce)
         )
     );
 }
 
 /// A required relay signer's slot must only prove its approval.
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("authority"; "authority")]
 #[test_case("nonce authority"; "nonce authority")]
 #[test_case("execution signer"; "execution signer")]
+#[test_case("execution non-signer"; "execution non-signer")]
+#[test_case("nonce account"; "nonce account")]
+#[test_case("program id"; "program id")]
 #[test_case("derived nonce authority"; "derived signer is the nonce authority")]
+#[test_case("derived execution signer"; "derived signer is an execution signer")]
 fn rejects_required_relay_signer_with_another_role(role: &str) {
     let mut env = SignTestEnv::new();
+    let mut derived_target = None;
     let required_relay_signer = match role {
         "authority" => env.authority.pubkey(),
         "nonce authority" => {
@@ -1138,14 +1161,35 @@ fn rejects_required_relay_signer_with_another_role(role: &str) {
             env.nonce_authority = nonce_authority.to_string();
             nonce_authority
         }
-        "execution signer" => env.execution_message.account_keys[0],
+        "execution signer" => {
+            env.nonce_authority = Address::new_unique().to_string();
+            env.execution_message.account_keys[0]
+        }
+        "execution non-signer" => env.execution_message.account_keys[1],
+        "nonce account" => env.nonce_account.parse().unwrap(),
+        "program id" => spl_ed25519_programmatic_signer_interface::id(),
+        "derived execution signer" => {
+            let required_relay_signer = Address::new_unique();
+            let pda = ProgrammaticSigner::derive_address(
+                &spl_ed25519_programmatic_signer_interface::id(),
+                &required_relay_signer,
+            );
+            env.nonce_authority = Address::new_unique().to_string();
+            env.set_instructions(&[
+                transfer(&env.pda, &Address::new_unique(), 1),
+                transfer(&pda, &Address::new_unique(), 1),
+            ]);
+            derived_target = Some(pda.to_string());
+            required_relay_signer
+        }
         _ => {
             let required_relay_signer = Address::new_unique();
-            env.nonce_authority = ProgrammaticSigner::derive_address(
-                &spl_ed25519_signer_client::id(),
+            let pda = ProgrammaticSigner::derive_address(
+                &spl_ed25519_programmatic_signer_interface::id(),
                 &required_relay_signer,
-            )
-            .to_string();
+            );
+            env.nonce_authority = pda.to_string();
+            derived_target = Some(pda.to_string());
             required_relay_signer
         }
     };
@@ -1153,14 +1197,18 @@ fn rejects_required_relay_signer_with_another_role(role: &str) {
         "authority" => {
             format!("{required_relay_signer} is both an --authority and a --required-relay-signer")
         }
-        "derived nonce authority" => format!(
+        "derived nonce authority" | "derived execution signer" => format!(
             "Required relay signer {required_relay_signer}'s derived signer {} is the nonce \
-             authority or a signer on the execution message",
-            env.nonce_authority
+             authority or a signer on the message",
+            derived_target.unwrap()
+        ),
+        "execution non-signer" | "nonce account" | "program id" => format!(
+            "Required relay signer {required_relay_signer} is already referenced by the execution \
+             message"
         ),
         _ => format!(
             "Required relay signer {required_relay_signer} is the nonce authority or a signer on \
-             the execution message"
+             the message"
         ),
     };
     let address = required_relay_signer.to_string();
@@ -1181,11 +1229,12 @@ fn rejects_required_relay_signer_with_another_role(role: &str) {
     assert!(stderr.contains(&expected), "{stderr}");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_too_many_signers_with_required_relay_signer_before_loading_wallet() {
     let mut env = SignTestEnv::new();
-    while env.authorities.len() < usize::from(v1::MAX_SIGNATURES) {
+    // Each authority occupies two signer slots (itself and its derived PDA), so half of
+    // MAX_SIGNATURES fills all 12 slots before the required relay signer pushes it to 13.
+    while env.authorities.len() < usize::from(v1::MAX_SIGNATURES) / 2 {
         env.authorities.push(Address::new_unique().to_string());
     }
     let address = Address::new_unique().to_string();
@@ -1206,13 +1255,12 @@ fn rejects_too_many_signers_with_required_relay_signer_before_loading_wallet() {
     assert!(stderr.contains("too many required signers"), "{stderr}");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn rejects_too_many_combined_signers_before_loading_wallet() {
     let mut env = SignTestEnv::new();
-    // The authorities alone reach the v1 signer limit, and the forwarded nonce authority pushes
-    // the authorization message over it.
-    while env.authorities.len() < usize::from(v1::MAX_SIGNATURES) {
+    // Authorities and their derived PDAs fill all v1 signer slots, and the forwarded nonce
+    // authority pushes the execution message over the limit.
+    while env.authorities.len() < usize::from(v1::MAX_SIGNATURES) / 2 {
         env.authorities.push(Address::new_unique().to_string());
     }
     env.nonce_authority = Address::new_unique().to_string();
@@ -1220,7 +1268,6 @@ fn rejects_too_many_combined_signers_before_loading_wallet() {
     env.reject("too many required signers");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case("json"; "json")]
 #[test_case("json-compact"; "compact")]
 fn no_signer_returns_unsigned_authorization_message(format: &str) {
@@ -1234,11 +1281,10 @@ fn no_signer_returns_unsigned_authorization_message(format: &str) {
     assert_eq!(
         take_timestamp(value.clone()),
         serde_json::json!({
-            "authorization_message": BASE64_STANDARD.encode(expected.serialize()),
-            "authorization_message_hash": VersionedMessage::hash_raw_message(
+            "execution_message": BASE64_STANDARD.encode(expected.serialize()),
+            "execution_message_hash": VersionedMessage::hash_raw_message(
                 &expected.serialize()
             ).to_string(),
-            "execution_message_hash": env.execution_message_hash(),
             "consumed_nonce": env.nonce_hash,
             "next_nonce": env.next_nonce(),
             "forwarded_signers": [],
@@ -1254,7 +1300,6 @@ fn no_signer_returns_unsigned_authorization_message(format: &str) {
     assert!(!stderr.contains("Sign this message for "), "{stderr}");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn unsigned_message_matches_signed_message() {
     let env = SignTestEnv::new();
@@ -1263,14 +1308,11 @@ fn unsigned_message_matches_signed_message() {
     let signed: serde_json::Value = serde_json::from_slice(&signed.stdout).unwrap();
     let unsigned = run_psigner(&env.args(&["--output", "json"]));
     let unsigned: serde_json::Value = serde_json::from_slice(&unsigned.stdout).unwrap();
-    assert_eq!(
-        signed["authorization_message"],
-        unsigned["authorization_message"]
-    );
+    assert_eq!(signed["execution_message"], unsigned["execution_message"]);
     assert_eq!(signed["next_nonce"], unsigned["next_nonce"]);
     // An external signer signs the decoded message bytes, matching the CLI's signature.
     let bytes = BASE64_STANDARD
-        .decode(unsigned["authorization_message"].as_str().unwrap())
+        .decode(unsigned["execution_message"].as_str().unwrap())
         .unwrap();
     assert_eq!(
         signed["signatures"][0]["signature"],
@@ -1278,13 +1320,12 @@ fn unsigned_message_matches_signed_message() {
     );
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn unsigned_display_shows_authorization_message() {
     let mut env = SignTestEnv::new();
     let nonce_authority = Keypair::new_from_array([7; 32]).pubkey();
     env.nonce_authority = nonce_authority.to_string();
-    let expected = env.expected(&[env.authority.pubkey(), nonce_authority]);
+    let expected = env.expected(&[env.authority.pubkey()]);
     let output = run_psigner(&env.args(&["--quiet"]));
     assert_eq!(
         strip_display_timestamp(&output.stdout),
@@ -1298,41 +1339,47 @@ fn unsigned_display_shows_authorization_message() {
 
 /// The execution message JSON from a signing summary.
 fn execution_message_json(summary: &str) -> serde_json::Value {
-    let (_, rest) = summary
-        .split_once(
-            "=== Execution message (what the executor program invokes via CPI) ===\nv1 message:\n",
-        )
-        .unwrap();
+    let (_, rest) = summary.split_once("\nv1 message:\n").unwrap();
     let (json, _) = rest.split_once("\n\n").unwrap();
     serde_json::from_str(json).unwrap()
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
-#[test_case(|pda, nonce, _| spl_nonce_client::instruction::initialize(nonce, pda), "initialize",
+#[test_case(
+    |pda, nonce, _| initialize_nonce(&spl_ed25519_programmatic_signer_interface::id(), nonce, pda),
+    "initializeNonce",
     |pda, nonce, _| serde_json::json!({
         "nonceAccount": nonce.to_string(),
         "authority": pda.to_string(),
         "slotHashesSysvar": solana_sdk_ids::sysvar::slot_hashes::id().to_string(),
     }); "initialize")]
-#[test_case(|pda, nonce, _| spl_nonce_client::instruction::advance(
-        pda, pda, nonce, Hash::new_from_array([10; 32]), Hash::new_from_array([11; 32])),
-    "advance",
-    |pda, nonce, _| serde_json::json!({
-        "authority": pda.to_string(),
-        "transitionSigner": pda.to_string(),
-        "nonceAccount": nonce.to_string(),
-        "currentNonce": Hash::new_from_array([10; 32]).to_string(),
-        "transitionCommitment": Hash::new_from_array([11; 32]).to_string(),
-    }); "advance")]
-#[test_case(|pda, nonce, destination| spl_nonce_client::instruction::withdraw(
-        pda, nonce, destination, 5),
-    "withdraw",
+#[test_case(
+    |pda, nonce, destination| withdraw_nonce(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        pda,
+        nonce,
+        destination,
+        5,
+    ),
+    "withdrawNonce",
     |pda, nonce, destination| serde_json::json!({
         "authority": pda.to_string(),
         "nonceAccount": nonce.to_string(),
         "destination": destination.to_string(),
         "lamports": 5,
     }); "withdraw")]
+#[test_case(
+    |pda, nonce, destination| close_nonce(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        pda,
+        nonce,
+        destination,
+    ),
+    "closeNonce",
+    |pda, nonce, destination| serde_json::json!({
+        "authority": pda.to_string(),
+        "nonceAccount": nonce.to_string(),
+        "destination": destination.to_string(),
+    }); "close")]
 fn summary_decodes_nonce_instructions(
     instruction: fn(&Address, &Address, &Address) -> solana_instruction::Instruction,
     instruction_type: &str,
@@ -1344,29 +1391,44 @@ fn summary_decodes_nonce_instructions(
     let destination = Address::new_from_array([5; 32]);
     env.set_instructions(&[instruction(&pda, &nonce_account, &destination)]);
     let summary = env.summary();
+    let program_id = spl_ed25519_programmatic_signer_interface::id().to_string();
     assert_eq!(
         execution_message_json(&summary)["instructions"],
-        serde_json::json!([{
-            "program": "spl-nonce",
-            "programId": spl_nonce_interface::id().to_string(),
-            "parsed": {
-                "type": instruction_type,
-                "info": info(&pda, &nonce_account, &destination),
+        serde_json::json!([
+            {
+                "program": "spl-ed25519-programmatic-signer",
+                "programId": program_id,
+                "parsed": {
+                    "type": "consumeNonce",
+                    "info": {
+                        "nonceAccount": env.nonce_account,
+                        "authority": env.nonce_authority,
+                    },
+                },
+                "stackHeight": 1,
             },
-            "stackHeight": 1,
-        }])
+            {
+                "program": "spl-ed25519-programmatic-signer",
+                "programId": program_id,
+                "parsed": {
+                    "type": instruction_type,
+                    "info": info(&pda, &nonce_account, &destination),
+                },
+                "stackHeight": 1,
+            },
+        ])
     );
     assert!(!summary.contains("=== Review required ==="), "{summary}");
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test]
 fn summary_flags_undecoded_instructions_and_their_signers() {
     let mut env = SignTestEnv::new();
     let pda = env.pda;
     env.set_instructions(&[
         transfer(&pda, &Address::new_from_array([3; 32]), 1),
-        spl_nonce_client::instruction::withdraw(
+        withdraw_nonce(
+            &spl_ed25519_programmatic_signer_interface::id(),
             &pda,
             &Address::new_from_array([4; 32]),
             &Address::new_from_array([5; 32]),
@@ -1394,3 +1456,29 @@ fn summary_flags_undecoded_instructions_and_their_signers() {
         include_str!("goldens/transaction-approval-review-required.txt").trim_end()
     );
 }
+
+#[test]
+fn summary_excludes_message_only_authority_from_cpi_signers() {
+    let mut env = SignTestEnv::new();
+    let pda = env.pda;
+    let authority = env.authority.pubkey();
+    env.set_instructions(&[
+        transfer(&pda, &Address::new_from_array([3; 32]), 1),
+        solana_instruction::Instruction::new_with_bytes(
+            Address::new_from_array([7; 32]),
+            &[1, 2, 3],
+            vec![AccountMeta::new_readonly(authority, false)],
+        ),
+    ]);
+    let summary = env.summary();
+    assert!(summary.contains("=== Review required ==="), "{summary}");
+    assert!(
+        summary.contains(&format!(
+            "Instruction 2: program {}\n  Data: 3 bytes (see instructions[2] in the execution \
+             message above)\n  No signers",
+            Address::new_from_array([7; 32])
+        )),
+        "{summary}"
+    );
+}
+

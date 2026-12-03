@@ -24,7 +24,7 @@ pub(super) fn read_message(input: &str, name: &str) -> Result<VersionedMessage> 
 /// Read a v1 message for execution. Transaction config fields only apply to top-level
 /// transactions, so they are rejected unless `strip_transaction_config` is set, in which case
 /// they are cleared.
-pub(super) fn read_execution_message(
+pub(super) fn read_payload_message(
     input: &str,
     strip_transaction_config: bool,
 ) -> Result<v1::Message> {
@@ -32,12 +32,12 @@ pub(super) fn read_execution_message(
     if let (true, VersionedMessage::V1(message)) = (strip_transaction_config, &mut message) {
         message.config = v1::TransactionConfig::default();
     }
-    validate_execution_message(message)
+    validate_payload_message(message)
 }
 
 /// Validate that `message` is a v1 message allowed inside an execution message (no transaction
 /// config fields and no disallowed self-invocations).
-pub(super) fn validate_execution_message(message: VersionedMessage) -> Result<v1::Message> {
+pub(super) fn validate_payload_message(message: VersionedMessage) -> Result<v1::Message> {
     let VersionedMessage::V1(message) = message else {
         bail!("the program supports only v1 messages");
     };
@@ -131,13 +131,13 @@ mod tests {
         message.config = v1::TransactionConfig::default().with_compute_unit_limit(50_000);
         let encoded = BASE64_STANDARD.encode(message.serialize());
 
-        let err = read_execution_message(&encoded, false).unwrap_err();
+        let err = read_payload_message(&encoded, false).unwrap_err();
         assert!(
             err.to_string()
                 .contains("message must not set transaction config fields"),
             "{err}"
         );
-        let stripped = read_execution_message(&encoded, true).unwrap();
+        let stripped = read_payload_message(&encoded, true).unwrap();
         assert_eq!(stripped.config, v1::TransactionConfig::default());
     }
 
@@ -146,7 +146,7 @@ mod tests {
         let legacy =
             VersionedMessage::Legacy(legacy::Message::new(&[], Some(&Address::new_unique())));
         let encoded = BASE64_STANDARD.encode(legacy.serialize());
-        let err = read_execution_message(&encoded, false).unwrap_err();
+        let err = read_payload_message(&encoded, false).unwrap_err();
         assert!(
             err.to_string()
                 .contains("the program supports only v1 messages"),
@@ -221,7 +221,7 @@ mod tests {
         let destination = Address::new_unique();
         let message = compile(&payer, &[build_ix(&payer, &nonce, &destination)]);
         let encoded = BASE64_STANDARD.encode(message.serialize());
-        let result = read_execution_message(&encoded, false);
+        let result = read_payload_message(&encoded, false);
         assert_eq!(result.is_ok(), allowed, "{result:?}");
         if let Err(err) = result {
             assert!(

@@ -21,8 +21,8 @@ pub(crate) struct TransactionCommand {
 
 #[derive(Debug, Subcommand)]
 enum TransactionSubcommand {
-    /// Wrap an execution message in an authorization message and sign it offline, returning
-    /// signatures and the authorization message.
+    /// Build an execution message from a v1 message and sign it offline, returning signatures and
+    /// the execution message.
     Sign(sign::SignCommand),
     /// Simulate a v1 message through the programmatic signer program, without authority
     /// signatures.
