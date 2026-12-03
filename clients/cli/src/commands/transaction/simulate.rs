@@ -222,7 +222,7 @@ pub(super) async fn simulate(
         &post_accounts,
         &signing_pubkeys,
         &token_data,
-    );
+    )?;
     Ok(SimulateOutput {
         units_consumed: result.units_consumed,
         fee: options.relay.then_some(fee),

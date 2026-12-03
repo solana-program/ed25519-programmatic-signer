@@ -3,6 +3,7 @@
 
 use {
     crate::mint_authority::{self, AuthorityType as MintAuthorityType},
+    anyhow::{Context, Result},
     serde::Serialize,
     solana_account::Account,
     solana_account_decoder::{
@@ -15,8 +16,9 @@ use {
     solana_stake_interface::state::StakeStateV2,
     solana_vote_interface::state::VoteStateVersions,
     spl_token_2022_interface::{
-        check_spl_token_program_account, extension::StateWithExtensions,
-        state::Account as TokenAccount,
+        check_spl_token_program_account,
+        extension::StateWithExtensions,
+        state::{Account as TokenAccount, Mint},
     },
     std::{
         collections::{BTreeMap, BTreeSet},
@@ -207,14 +209,15 @@ struct ParsedAccount {
 /// Compare the state of `addresses` before and after the simulation. A missing or zero-lamport
 /// account does not exist. `pda_signing_pubkeys` maps programmatic signers to their signing
 /// pubkeys, and `token_data` maps token accounts to their mint's decimals and display configs, to
-/// label authority changes.
+/// label authority changes. Fails if a mint's Token-2022 extensions can't be read, rather than
+/// leave out its authority changes.
 pub(super) fn state_changes<'a>(
     addresses: &[Address],
     pre: &'a [Option<Account>],
     post: &'a [Option<Account>],
     pda_signing_pubkeys: &BTreeMap<String, String>,
     token_data: &BTreeMap<Address, SplTokenAdditionalDataV2>,
-) -> (Vec<AccountChange>, Vec<AuthorityChange>) {
+) -> Result<(Vec<AccountChange>, Vec<AuthorityChange>)> {
     let mut account_changes = Vec::new();
     let mut authority_changes = Vec::new();
     for ((address, pre), post) in addresses.iter().zip(pre).zip(post) {
@@ -222,15 +225,21 @@ pub(super) fn state_changes<'a>(
             |account: &'a Option<Account>| account.as_ref().filter(|account| account.lamports > 0);
         let (pre, post) = (exists(pre), exists(post));
         account_changes.extend(account_change(address, pre, post));
-        let parse = |account: &Account| parse_account(account, token_data.get(address));
+        let parse = |account: Option<&Account>| {
+            account
+                .map(|account| parse_account(account, token_data.get(address)))
+                .transpose()
+                .map(Option::flatten)
+                .with_context(|| format!("failed to read the authorities of {address}"))
+        };
         authority_changes.extend(authority_changes_for(
             address,
-            pre.and_then(parse),
-            post.and_then(parse),
+            parse(pre)?,
+            parse(post)?,
             pda_signing_pubkeys,
         ));
     }
-    (account_changes, authority_changes)
+    Ok((account_changes, authority_changes))
 }
 
 fn account_change(
@@ -285,24 +294,24 @@ fn authority_changes_for(
 
 /// Parse the authorities of an account owned by a known program. `None` if the program is
 /// unknown or the data is invalid. `token_data` is a token account's mint decimals and display
-/// configs, if known.
+/// configs, if known. Fails if the account is a mint whose Token-2022 extensions can't be read.
 fn parse_account(
     account: &Account,
     token_data: Option<&SplTokenAdditionalDataV2>,
-) -> Option<ParsedAccount> {
-    if account.owner == solana_stake_interface::program::id() {
+) -> Result<Option<ParsedAccount>> {
+    Ok(if account.owner == solana_stake_interface::program::id() {
         parse_stake(account)
     } else if account.owner == solana_sdk_ids::vote::id() {
         parse_vote(account)
     } else if check_spl_token_program_account(&account.owner).is_ok() {
-        parse_token(account, token_data)
+        return parse_token(account, token_data);
     } else if account.owner == solana_sdk_ids::bpf_loader_upgradeable::id() {
         parse_upgradeable_loader(account)
     } else if account.owner == solana_system_interface::program::id() {
         parse_durable_nonce(account)
     } else {
         None
-    }
+    })
 }
 
 fn parse_stake(account: &Account) -> Option<ParsedAccount> {
@@ -438,10 +447,13 @@ fn parse_durable_nonce(account: &Account) -> Option<ParsedAccount> {
 
 /// Parse a token account or a mint. For token accounts, Token-2022 extensions are ignored because
 /// they hold no authorities. For mints, Token-2022 extensions are parsed to find their authorities.
+/// `None` if the account is neither, such as a multisig. Fails if the account is a mint whose
+/// extensions can't be read, such as one with an extension type this CLI doesn't know, so its
+/// authority changes are never silently left out.
 fn parse_token(
     account: &Account,
     token_data: Option<&SplTokenAdditionalDataV2>,
-) -> Option<ParsedAccount> {
+) -> Result<Option<ParsedAccount>> {
     let (kind, authorities) =
         if let Ok(state) = StateWithExtensions::<TokenAccount>::unpack(&account.data) {
             let TokenAccount {
@@ -469,23 +481,24 @@ fn parse_token(
                     ),
                 ],
             )
-        } else {
+        } else if StateWithExtensions::<Mint>::unpack(&account.data).is_ok() {
             (
                 AccountKind::Mint,
-                mint_authority::authorities(&account.data)
-                    .ok()?
+                mint_authority::authorities(&account.data)?
                     .into_iter()
                     .map(|(role, authority)| (mint_role(role), authority.map(ParsedAuthority::new)))
                     .collect(),
             )
+        } else {
+            return Ok(None);
         };
-    Some(ParsedAccount {
+    Ok(Some(ParsedAccount {
         kind,
         authorities: authorities
             .into_iter()
             .filter_map(|(role, authority)| Some((role, authority?)))
             .collect(),
-    })
+    }))
 }
 
 fn mint_role(role: MintAuthorityType) -> AuthorityRole {
@@ -636,7 +649,11 @@ mod tests {
         solana_nonce::state::{Data as NonceData, DurableNonce},
         solana_program_pack::Pack,
         spl_token_2022_interface::{
-            extension::scaled_ui_amount::ScaledUiAmountConfig, state::AccountState,
+            extension::{
+                BaseStateWithExtensionsMut, ExtensionType, StateWithExtensionsMut,
+                mint_close_authority::MintCloseAuthority, scaled_ui_amount::ScaledUiAmountConfig,
+            },
+            state::{AccountState, Multisig},
         },
         test_case::test_case,
     };
@@ -694,7 +711,8 @@ mod tests {
                 })
                 .into_iter()
                 .collect(),
-        );
+        )
+        .unwrap();
         let changes = changes.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(
             changes,
@@ -735,7 +753,8 @@ mod tests {
             &[nonce_account(after)],
             &BTreeMap::new(),
             &BTreeMap::new(),
-        );
+        )
+        .unwrap();
         let changes = changes.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(
             changes,
@@ -743,5 +762,103 @@ mod tests {
                 "{address}  durable nonce authority: {before} -> {after}"
             )]
         );
+    }
+
+    /// A Token-2022 mint whose only extension is a `MintCloseAuthority` held by `close_authority`.
+    fn mint_with_close_authority(close_authority: Address) -> Vec<u8> {
+        let mut data = vec![
+            0;
+            ExtensionType::try_calculate_account_len::<Mint>(&[
+                ExtensionType::MintCloseAuthority
+            ])
+            .unwrap()
+        ];
+        let mut state = StateWithExtensionsMut::<Mint>::unpack_uninitialized(&mut data).unwrap();
+        state.base = Mint {
+            is_initialized: true,
+            ..Mint::default()
+        };
+        state.pack_base();
+        state.init_account_type().unwrap();
+        state
+            .init_extension::<MintCloseAuthority>(true)
+            .unwrap()
+            .close_authority = Some(close_authority).try_into().unwrap();
+        data
+    }
+
+    fn token_2022_account(data: Vec<u8>) -> Option<Account> {
+        Some(Account {
+            lamports: 1,
+            data,
+            owner: spl_token_2022_interface::id(),
+            ..Account::default()
+        })
+    }
+
+    #[test]
+    fn reports_mint_extension_authority_change() {
+        let address = Address::new_from_array([1; 32]);
+        let (before, after) = (
+            Address::new_from_array([2; 32]),
+            Address::new_from_array([3; 32]),
+        );
+        let (_, changes) = state_changes(
+            &[address],
+            &[token_2022_account(mint_with_close_authority(before))],
+            &[token_2022_account(mint_with_close_authority(after))],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let changes = changes.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            changes,
+            [format!(
+                "{address}  mint close authority: {before} -> {after}"
+            )]
+        );
+    }
+
+    /// A mint whose extensions can't be read, such as one with an extension type this CLI doesn't
+    /// know, fails rather than silently leaving out its authority changes.
+    #[test]
+    fn fails_on_mint_with_unknown_extension_type() {
+        let address = Address::new_from_array([1; 32]);
+        let mut data = mint_with_close_authority(Address::new_from_array([2; 32]));
+        // The first extension's type follows the base state, padded to a token account's length,
+        // and the account type.
+        let type_start = TokenAccount::LEN + 1;
+        data[type_start..type_start + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+        let error = state_changes(
+            &[address],
+            &[token_2022_account(data)],
+            &[None],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("failed to read the authorities of {address}")),
+            "{error:#}"
+        );
+    }
+
+    /// A Token Program account that is neither a token account nor a mint, such as a multisig, has
+    /// no authorities to report.
+    #[test]
+    fn ignores_multisig() {
+        let address = Address::new_from_array([1; 32]);
+        let (_, changes) = state_changes(
+            &[address],
+            &[token_2022_account(vec![0; Multisig::LEN])],
+            &[token_2022_account(vec![1; Multisig::LEN])],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(changes.is_empty());
     }
 }
