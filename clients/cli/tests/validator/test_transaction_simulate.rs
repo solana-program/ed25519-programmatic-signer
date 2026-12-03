@@ -258,7 +258,7 @@ pub async fn prints_verbose_simulation_result(env: &TestEnv) {
     );
     assert_eq!(
         accounts[&test.nonce_account]["owner"],
-        spl_nonce_interface::id().to_string()
+        spl_ed25519_programmatic_signer_interface::id().to_string()
     );
 }
 
@@ -594,19 +594,17 @@ pub async fn simulates_at_relay_cpi_depth(env: &TestEnv) {
             log.contains(" invoke [").then_some(log)
         })
         .collect::<Vec<_>>();
-    // The relay transaction's Submit invokes Execute, which advances the nonce and then runs the
-    // execution message, so its instructions run at the same depth as in a real submission.
+    // The relay transaction's Execute advances the nonce in place and invokes payload instructions
+    // via CPI, so they run at the exact same depth as in a real submission.
     assert_eq!(
         invocations,
         [
-            format!("Program {} invoke [1]", spl_ed25519_signer_client::id()),
+            format!(
+                "Program {} invoke [1]",
+                spl_ed25519_programmatic_signer_interface::id()
+            ),
             format!(
                 "Program {} invoke [2]",
-                spl_message_executor_interface::id()
-            ),
-            format!("Program {} invoke [3]", spl_nonce_interface::id()),
-            format!(
-                "Program {} invoke [3]",
                 solana_system_interface::program::id()
             ),
         ]

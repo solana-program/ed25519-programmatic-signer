@@ -1,6 +1,6 @@
 use {
     super::{
-        decode::read_execution_message,
+        decode::{decompile_instructions, read_execution_message},
         state_changes::{AccountChange, AuthorityChange, state_changes},
         v1_transaction::{
             ComputeBudget, compile_message, ensure_transaction_size, unsigned_transaction,
@@ -24,15 +24,16 @@ use {
     solana_address::Address,
     solana_clock::{Clock, UnixTimestamp},
     solana_hash::Hash,
-    solana_message::{VersionedMessage, v1},
+    solana_message::v1,
     solana_native_token::Sol,
     solana_rpc_client_types::response::{RpcSimulateTransactionResult, UiTokenAmount},
     solana_transaction::versioned::VersionedTransaction,
     solana_transaction_status::{UiTransactionTokenBalance, option_serializer::OptionSerializer},
-    spl_ed25519_signer_client::{
-        ProgrammaticSigner, instruction::submit, message::authorization_message,
+    spl_ed25519_programmatic_signer_interface::instruction::AuthoritySignature,
+    spl_programmatic_signer_core::{
+        instruction::execute, message::execution_message as build_execution_message,
+        pda::ProgrammaticSigner,
     },
-    spl_message_executor_client::instruction::execute,
     spl_token_2022_interface::{
         extension::{
             BaseStateWithExtensions, StateWithExtensions,
@@ -48,24 +49,23 @@ use {
 
 #[derive(Debug, Args)]
 pub(super) struct SimulateCommand {
-    /// Base64-encoded v1 execution message.
-    execution_message: String,
+    /// Base64-encoded v1 message.
+    message: String,
 
-    /// SPL nonce account protecting this execution.
+    /// Nonce account protecting this execution.
     nonce_account: Address,
 
     /// Nonce account authority. Defaults to the nonce account's authority.
     #[clap(long)]
     nonce_authority: Option<Address>,
 
-    /// Expected nonce value, which replaces the execution message's recent blockhash.
-    /// Defaults to the nonce account's current value.
+    /// Expected nonce value. Defaults to the nonce account's current value.
     #[clap(long)]
     nonce_hash: Option<Hash>,
 
     /// Remove transaction config fields (such as compute unit limit and priority fee) from the
-    /// execution message instead of rejecting it. These fields only apply to top-level
-    /// transactions and are ignored by the executor.
+    /// message instead of rejecting it. These fields only apply to top-level transactions and are
+    /// ignored during execution.
     #[clap(long)]
     strip_transaction_config: bool,
 
@@ -89,9 +89,7 @@ pub(super) async fn run(
     let nonce = client.nonce_account(&command.nonce_account).await?.state;
     let nonce_authority = command.nonce_authority.unwrap_or(nonce.authority);
     let nonce_hash = command.nonce_hash.unwrap_or(nonce.nonce);
-    let mut execution_message =
-        read_execution_message(&command.execution_message, command.strip_transaction_config)?;
-    execution_message.lifetime_specifier = nonce_hash;
+    let message = read_execution_message(&command.message, command.strip_transaction_config)?;
     ensure!(
         nonce_hash == nonce.nonce,
         "expected nonce value {nonce_hash}, but nonce account {} currently has {}",
@@ -107,36 +105,28 @@ pub(super) async fn run(
     // The fee payer only needs to be funded. Signatures are not verified.
     let fee_payer = client.fee_payer()?.try_pubkey()?;
 
-    // Simulate the relay transaction's Submit -> Execute path, so the message instructions run at
-    // the CPI depth they will have onchain.
-    // We make each signer (including programmatic signers) a relay signer, so all authorization message signatures are missing
-    // This means that `sigVerify=false` works for all signers, and we can simulate the full flow
-    let instruction = execute(&command.nonce_account, &nonce_authority, &execution_message);
-    let relay_signers = instruction
-        .accounts
-        .iter()
-        .filter(|meta| meta.is_signer)
-        .map(|meta| meta.pubkey)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    ensure!(
-        relay_signers.len() <= usize::from(v1::MAX_SIGNATURES),
-        "too many execution signers to simulate: {} exceeds the v1 limit of {}",
-        relay_signers.len(),
-        v1::MAX_SIGNATURES
+    // Wrap the payload in `Execute` so instructions run at real onchain CPI depth. Marking every
+    // required signer (including PDAs) as a relay signer with no authority signatures lets
+    // `sigVerify=false` run the full flow without offline keys.
+    let payload_instructions = decompile_instructions(&message);
+    let required_signers =
+        &message.account_keys[..usize::from(message.header.num_required_signatures)];
+    let execution_message = build_execution_message(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &command.nonce_account,
+        &nonce_authority,
+        nonce_hash,
+        &payload_instructions,
+        required_signers,
+    )
+    .context("invalid execution message for simulation")?;
+    let relay_signers = (0..execution_message.header.num_required_signatures).collect();
+    let instruction = execute(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        Vec::<AuthoritySignature>::new(),
+        relay_signers,
+        &execution_message,
     );
-    let authorization_message = authorization_message(&instruction, &relay_signers)
-        .context("invalid authorization message")?;
-    let mut instruction = submit(
-        vec![None; relay_signers.len()],
-        VersionedMessage::V1(authorization_message),
-    );
-    // The authorization message's required signers lead its account keys, which the Submit
-    // accounts mirror.
-    for meta in &mut instruction.accounts[..relay_signers.len()] {
-        meta.is_signer = true;
-    }
     // Simulate replaces the blockhash.
     let message = compile_message(
         &fee_payer,
@@ -252,7 +242,7 @@ fn pda_signing_pubkeys<'a>(
         .into_iter()
         .map(|signing_pubkey| {
             let pda = ProgrammaticSigner::derive_address(
-                &spl_ed25519_signer_client::id(),
+                &spl_ed25519_programmatic_signer_interface::id(),
                 signing_pubkey,
             );
             (pda.to_string(), signing_pubkey.to_string())
