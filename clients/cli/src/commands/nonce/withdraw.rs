@@ -189,6 +189,14 @@ pub(super) async fn run(
                 "an authority given as an address only prints the execution message. Pass them to \
                  `transaction submit`, which sends the relay transaction",
             )?;
+            if !matches!(command.amount, Amount::All) && remaining == 0 {
+                eprintln!(
+                    "Warning: withdrawing {} equals the current balance of nonce account \
+                     {nonce_account} and will close it unless more lamports arrive before \
+                     execution. Withdraw ALL to always close it.",
+                    Sol(lamports)
+                );
+            }
             return output.render(&NonceWithdrawExecutionOutput {
                 nonce_account: nonce_account.to_string(),
                 current_nonce: previous.nonce.to_string(),

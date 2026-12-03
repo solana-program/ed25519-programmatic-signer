@@ -238,11 +238,15 @@ pub async fn prints_execution_message_for_external_cold_authority(env: &TestEnv)
             amount,
             &["--nonce-authority", &cold_authority],
         ));
-        serde_json::from_slice::<NonceWithdrawExecutionOutput>(&dump.stdout).unwrap()
+        (
+            serde_json::from_slice::<NonceWithdrawExecutionOutput>(&dump.stdout).unwrap(),
+            String::from_utf8(dump.stderr).unwrap(),
+        )
     };
 
-    let partial = dump(PARTIAL_SOL);
-    assert_eq!(partial, dump(PARTIAL_SOL));
+    let (partial, partial_stderr) = dump(PARTIAL_SOL);
+    assert_eq!(partial, dump(PARTIAL_SOL).0);
+    assert!(!partial_stderr.contains("Warning:"), "{partial_stderr}");
     assert_eq!(
         decode_payload_instruction(&partial),
         Instruction::WithdrawNonce {
@@ -256,8 +260,9 @@ pub async fn prints_execution_message_for_external_cold_authority(env: &TestEnv)
     assert_eq!(partial.signer, cold_authority);
     assert!(partial.next_nonce.is_some());
 
-    // Exact numeric balance emits WithdrawNonce and still reports next_nonce in case dust arrives.
-    let exact = dump(&exact_sol);
+    // Exact numeric balance emits WithdrawNonce, reports next_nonce in case dust arrives, and
+    // warns that it will close the account unless more lamports arrive first.
+    let (exact, exact_stderr) = dump(&exact_sol);
     assert_eq!(
         decode_payload_instruction(&exact),
         Instruction::WithdrawNonce {
@@ -265,11 +270,17 @@ pub async fn prints_execution_message_for_external_cold_authority(env: &TestEnv)
         }
     );
     assert!(exact.next_nonce.is_some());
+    assert!(
+        exact_stderr.contains("Warning: withdrawing ")
+            && exact_stderr.contains("will close it unless more lamports arrive before execution"),
+        "{exact_stderr}"
+    );
 
-    let all = dump("ALL");
+    let (all, all_stderr) = dump("ALL");
     assert_eq!(decode_payload_instruction(&all), Instruction::CloseNonce);
     assert_eq!(all.lamports, initial_balance);
     assert_eq!(all.next_nonce, None);
+    assert!(!all_stderr.contains("Warning:"), "{all_stderr}");
 
     // Printing the messages signs and submits nothing.
     assert_eq!(balance(env, &create.nonce_account).await, initial_balance);
