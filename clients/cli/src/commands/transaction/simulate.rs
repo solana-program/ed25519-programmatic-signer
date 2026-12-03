@@ -103,7 +103,10 @@ pub(super) async fn run(
         nonce.authority
     );
     // The fee payer only needs to be funded. Signatures are not verified.
-    let fee_payer = client.fee_payer()?.try_pubkey()?;
+    let fee_payer_source = client.fee_payer_source()?;
+    let fee_payer = client
+        .load_signer(&fee_payer_source, "fee payer", true)?
+        .try_pubkey()?;
 
     // Wrap the payload in `Execute` so instructions run at real onchain CPI depth. Marking every
     // required signer (including PDAs) as a relay signer with no authority signatures lets
