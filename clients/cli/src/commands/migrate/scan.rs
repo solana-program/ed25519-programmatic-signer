@@ -538,7 +538,11 @@ async fn scan_token_close_authority(
         let Ok(state) = StateWithExtensions::<TokenAccount>::unpack(&account.data) else {
             continue;
         };
-        if state.base.owner == *owner {
+        // The filters already match the close authority, but check the decoded account so the
+        // result doesn't rely on them.
+        if state.base.owner == *owner
+            || Option::<Address>::from(state.base.close_authority) != Some(*owner)
+        {
             continue;
         }
         let address = address.to_string();
