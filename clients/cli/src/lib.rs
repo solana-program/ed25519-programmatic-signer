@@ -11,7 +11,7 @@ pub use commands::{
         program::ProgramMigrationOutput,
         scan::{
             MintScanItem, ProgramScanItem, ScanError, ScanOutput, SolScanItem, StakeScanItem,
-            TokenScanItem, VoteScanItem,
+            TokenCloseAuthorityScanItem, TokenScanItem, VoteScanItem,
         },
         sol::SolMigrationOutput,
         stake::StakeMigrationOutput,
