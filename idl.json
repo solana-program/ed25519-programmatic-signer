@@ -643,10 +643,29 @@
               "kind": "structFieldTypeNode",
               "name": "signature",
               "type": {
-                "kind": "fixedSizeTypeNode",
-                "size": 64,
-                "type": {
-                  "kind": "bytesTypeNode"
+                "kind": "enumTypeNode",
+                "variants": [
+                  {
+                    "kind": "enumTupleVariantTypeNode",
+                    "name": "ed25519",
+                    "tuple": {
+                      "kind": "tupleTypeNode",
+                      "items": [
+                        {
+                          "kind": "fixedSizeTypeNode",
+                          "size": 64,
+                          "type": {
+                            "kind": "bytesTypeNode"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "size": {
+                  "kind": "numberTypeNode",
+                  "format": "u8",
+                  "endian": "le"
                 }
               }
             }
