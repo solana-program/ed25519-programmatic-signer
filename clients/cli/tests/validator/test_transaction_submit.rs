@@ -1,6 +1,6 @@
 use {
     crate::common::{
-        execute::{build_authorization_message, encode, programmatic_signer, signature_entry},
+        execute::{build_execution_message, encode, programmatic_signer, signature_entry},
         helpers::{TestEnv, run_psigner, run_psigner_with_input},
         lighthouse,
     },
@@ -12,22 +12,13 @@ use {
     solana_keypair::{Keypair, write_keypair_file},
     solana_message::{VersionedMessage, v1},
     solana_nonce::{state::State, versions::Versions},
-    solana_rpc_client_types::config::{RpcSimulateTransactionConfig, RpcTransactionConfig},
+    solana_rpc_client_types::config::RpcTransactionConfig,
     solana_signer::Signer,
     solana_system_interface::instruction::{create_nonce_account, transfer},
-    solana_transaction::{InstructionError, Transaction, TransactionError},
+    solana_transaction::Transaction,
     solana_transaction_status::UiTransactionEncoding,
-    spl_ed25519_signer_client::{
-        instruction::submit as submit_instruction, message::authorization_message,
-    },
-    spl_message_executor_client::instruction::execute,
-    spl_message_executor_interface::{
-        error::Error as ExecutorError, instruction::derive_transition_commitment,
-        pda::TransitionSigner,
-    },
-    spl_nonce_client::instruction::advance,
-    spl_nonce_interface::state::Nonce,
     spl_programmatic_signer_cli::NonceCreateOutput,
+    spl_programmatic_signer_core::state::Nonce,
     std::{
         collections::{BTreeMap, BTreeSet},
         process::Output,
@@ -167,23 +158,23 @@ pub(crate) fn submit(
         &env.config_file_path,
         "transaction",
         "submit",
-        "--authorization-message",
+        "--execution-message",
         &encoded,
     ];
     args.extend_from_slice(extra);
     run_psigner_with_input(&args, input)
 }
 
-/// The signing summary shown when the authorization message has forwarded signers.
+/// The signing summary shown when the execution message has forwarded signers.
 struct Summary<'a> {
     authorities: &'a [Address],
     forwarded_signers: &'a [Address],
-    /// Local signers asked to confirm. Empty when no local signer signs the authorization message,
+    /// Local signers asked to confirm. Empty when no local signer signs the execution message,
     /// so there is no prompt.
     confirmed_by: &'a [Address],
 }
 
-/// The signing summary shows when the authorization message has forwarded signers, and local
+/// The signing summary shows when the execution message has forwarded signers, and local
 /// signers on it confirm.
 fn assert_submitted(output: &Output, summary: Option<Summary>) {
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -344,7 +335,7 @@ pub async fn submits_authority_signed_transfer_and_rejects_replay(env: &TestEnv)
     let signer = programmatic_signer(&authority.pubkey());
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -352,17 +343,17 @@ pub async fn submits_authority_signed_transfer_and_rejects_replay(env: &TestEnv)
     );
     let authority_entry = signature_entry(&authority, &message);
 
-    let output = submit(env, &message, &["--signer", &authority_entry], "");
+    let output = submit(env, &message, &["--signature", &authority_entry], "");
     assert_submitted(&output, None);
     test.assert_received(env, 1).await;
     assert_simulated_limits(env, &output).await;
 
     // The nonce has advanced, so the same signatures cannot be submitted again.
-    let replay = submit(env, &message, &["--signer", &authority_entry], "");
+    let replay = submit(env, &message, &["--signature", &authority_entry], "");
     assert_failure(
         &replay,
         &format!(
-            "authorization message uses nonce value {}, but nonce account {} currently has",
+            "execution message uses nonce value {}, but nonce account {} currently has",
             test.nonce, test.nonce_account
         ),
     );
@@ -389,7 +380,7 @@ pub async fn rejects_expired_execution_message(env: &TestEnv) {
             v1::TransactionConfig::empty(),
         )
         .unwrap();
-        let message = build_authorization_message(
+        let message = build_execution_message(
             &execution_message,
             &test.nonce_account,
             &signer,
@@ -403,7 +394,7 @@ pub async fn rejects_expired_execution_message(env: &TestEnv) {
     let last_valid_slot = env.rpc.get_slot().await.unwrap().checked_sub(1).unwrap();
     let (expired, expired_entry) = authorize(last_valid_slot);
     assert_failure(
-        &submit(env, &expired, &["--signer", &expired_entry], ""),
+        &submit(env, &expired, &["--signature", &expired_entry], ""),
         lighthouse::ASSERTION_FAILED,
     );
     test.assert_received(env, 0).await;
@@ -411,7 +402,7 @@ pub async fn rejects_expired_execution_message(env: &TestEnv) {
 
     let (message, authority_entry) = authorize(u64::MAX);
     assert_submitted(
-        &submit(env, &message, &["--signer", &authority_entry], ""),
+        &submit(env, &message, &["--signature", &authority_entry], ""),
         None,
     );
     test.assert_received(env, 1).await;
@@ -424,7 +415,7 @@ pub async fn submits_with_forwarded_ordinary_signer(env: &TestEnv) {
     let ordinary = Keypair::new();
     fund(env, &[signer, ordinary.pubkey()]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -437,7 +428,7 @@ pub async fn submits_with_forwarded_ordinary_signer(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--relay-signer",
                 ordinary_file.path().to_str().unwrap(),
@@ -454,7 +445,7 @@ pub async fn submits_with_forwarded_ordinary_signer(env: &TestEnv) {
 }
 
 /// A required relay signer approves each submission, first by signing the relay transaction, then
-/// by signing the authorization message. A dry run does not need it.
+/// by signing the execution message. A dry run does not need it.
 pub async fn submits_with_required_relay_signer(env: &TestEnv) {
     let authority = Keypair::new();
     let signer = programmatic_signer(&authority.pubkey());
@@ -484,7 +475,7 @@ pub async fn submits_with_required_relay_signer(env: &TestEnv) {
             value["required_relay_signers"],
             serde_json::json!([required_relay_signer_address])
         );
-        let message = read_message(value["authorization_message"].as_str().unwrap());
+        let message = read_message(value["execution_message"].as_str().unwrap());
         let authority_entry = format!(
             "{}={}",
             value["signatures"][0]["address"].as_str().unwrap(),
@@ -496,14 +487,14 @@ pub async fn submits_with_required_relay_signer(env: &TestEnv) {
     let (first, message, authority_entry) =
         sign_with_required_relay_signer(&test.nonce.to_string());
     assert_failure(
-        &submit(env, &message, &["--signer", &authority_entry], ""),
+        &submit(env, &message, &["--signature", &authority_entry], ""),
         &format!(
             "{required_relay_signer_address} is a required relay signer and must sign the relay \
-             transaction or the authorization message"
+             transaction or the execution message"
         ),
     );
     // A dry run does not need the required relay signer.
-    let output = dry_run(env, &message, &["--signer", &authority_entry]);
+    let output = dry_run(env, &message, &["--signature", &authority_entry]);
     assert!(
         output.status.success(),
         "{}",
@@ -515,7 +506,7 @@ pub async fn submits_with_required_relay_signer(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &authority_entry,
             "--relay-signer",
             required_relay_signer_file.path().to_str().unwrap(),
@@ -545,9 +536,9 @@ pub async fn submits_with_required_relay_signer(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &authority_entry,
-                "--signer",
+                "--signature",
                 &signature_entry(&required_relay_signer, &message),
             ],
             "",
@@ -563,7 +554,7 @@ pub async fn submits_with_plain_key_nonce_authority(env: &TestEnv) {
     let nonce_authority = Keypair::new();
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &nonce_authority.pubkey()).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &nonce_authority.pubkey(),
@@ -576,7 +567,7 @@ pub async fn submits_with_plain_key_nonce_authority(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--relay-signer",
                 nonce_authority_file.path().to_str().unwrap(),
@@ -599,7 +590,7 @@ pub async fn submits_with_fee_payer_as_forwarded_signer(env: &TestEnv) {
     let test = SubmitTest::new(env, &signer).await;
     // The configured keypair pays the relay fee and also sends one of the execution message
     // transfers.
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, env.payer.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -610,7 +601,7 @@ pub async fn submits_with_fee_payer_as_forwarded_signer(env: &TestEnv) {
         &submit(
             env,
             &message,
-            &["--signer", &signature_entry(&authority, &message)],
+            &["--signature", &signature_entry(&authority, &message)],
             "y",
         ),
         Some(Summary {
@@ -631,7 +622,7 @@ pub async fn submits_authority_signatures_in_any_order(env: &TestEnv) {
         .map(|authority| programmatic_signer(&authority.pubkey()));
     fund(env, &signers).await;
     let test = SubmitTest::new(env, &signers[0]).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&signers),
         &test.nonce_account,
         &signers[0],
@@ -643,9 +634,9 @@ pub async fn submits_authority_signatures_in_any_order(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authorities[0], &message),
-                "--signer",
+                "--signature",
                 &signature_entry(&authorities[1], &message),
             ],
             "",
@@ -662,7 +653,7 @@ pub async fn submits_with_forwarded_authority(env: &TestEnv) {
     let test = SubmitTest::new(env, &signer).await;
     // The authority promotes its PDA and also sends one of the execution message transfers
     // directly.
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, authority.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -675,7 +666,7 @@ pub async fn submits_with_forwarded_authority(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--relay-signer",
                 authority_file.path().to_str().unwrap(),
@@ -707,7 +698,7 @@ pub async fn submits_with_authority_as_execution_message_non_signer(env: &TestEn
         v1::TransactionConfig::empty(),
     )
     .unwrap();
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &execution_message,
         &test.nonce_account,
         &signer,
@@ -718,7 +709,7 @@ pub async fn submits_with_authority_as_execution_message_non_signer(env: &TestEn
         &submit(
             env,
             &message,
-            &["--signer", &signature_entry(&authority, &message)],
+            &["--signature", &signature_entry(&authority, &message)],
             "",
         ),
         None,
@@ -737,7 +728,7 @@ pub async fn rejects_nonce_authority_mismatch(env: &TestEnv) {
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
     // The message names a different nonce authority than the live nonce account.
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &other_authority.pubkey(),
@@ -750,7 +741,7 @@ pub async fn rejects_nonce_authority_mismatch(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--relay-signer",
                 other_authority_file.path().to_str().unwrap(),
@@ -758,7 +749,7 @@ pub async fn rejects_nonce_authority_mismatch(env: &TestEnv) {
             "",
         ),
         &format!(
-            "authorization message uses nonce authority {}, but nonce account {} has authority \
+            "execution message uses nonce authority {}, but nonce account {} has authority \
              {signer}",
             other_authority.pubkey(),
             test.nonce_account
@@ -773,7 +764,7 @@ pub async fn cancels_when_forwarded_signer_declines(env: &TestEnv) {
     let ordinary = Keypair::new();
     fund(env, &[signer, ordinary.pubkey()]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -785,7 +776,7 @@ pub async fn cancels_when_forwarded_signer_declines(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &signature_entry(&authority, &message),
             "--relay-signer",
             ordinary_file.path().to_str().unwrap(),
@@ -805,13 +796,13 @@ pub async fn cancels_when_forwarded_signer_declines(env: &TestEnv) {
 }
 
 /// A failed submission leaves the nonce unchanged, so the error says how to invalidate the
-/// authorization message.
+/// execution message.
 pub async fn suggests_nonce_advance_after_failed_submission(env: &TestEnv) {
     let authority = Keypair::new();
     // The derived signer is unfunded, so its transfer fails.
     let signer = programmatic_signer(&authority.pubkey());
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -821,14 +812,14 @@ pub async fn suggests_nonce_advance_after_failed_submission(env: &TestEnv) {
     let output = submit(
         env,
         &message,
-        &["--signer", &signature_entry(&authority, &message)],
+        &["--signature", &signature_entry(&authority, &message)],
         "",
     );
     assert_failure(&output, "Error: relay transaction ");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.ends_with(&format!(
-            "\n\nIf the relay transaction did not land, the authorization message can still be \
+            "\n\nIf the relay transaction did not land, the execution message can still be \
              submitted until nonce account {nonce_account} advances. To invalidate it, run `nonce \
              advance {nonce_account}` with its nonce authority.\n",
             nonce_account = test.nonce_account,
@@ -844,7 +835,7 @@ pub async fn submits_quietly_without_confirmation(env: &TestEnv) {
     let ordinary = Keypair::new();
     fund(env, &[signer, ordinary.pubkey()]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -856,7 +847,7 @@ pub async fn submits_quietly_without_confirmation(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &signature_entry(&authority, &message),
             "--relay-signer",
             ordinary_file.path().to_str().unwrap(),
@@ -914,7 +905,7 @@ fn run_sign(
         "json-compact",
         "transaction",
         "sign",
-        "--execution-message",
+        "--message",
         &execution_message,
         "--nonce-account",
         &nonce_account,
@@ -930,23 +921,18 @@ fn run_sign(
     serde_json::from_slice(&run_psigner(&args).stdout).unwrap()
 }
 
-/// Submit an authorization message whose only signer is the given address, with a precomputed
+/// Submit an execution message whose only signer is the given address, with a precomputed
 /// signature.
-fn submit_signed(
-    env: &TestEnv,
-    address: &str,
-    signature: &str,
-    authorization_message: &str,
-) -> Output {
+fn submit_signed(env: &TestEnv, address: &str, signature: &str, execution_message: &str) -> Output {
     run_psigner_with_input(
         &[
             "-C",
             &env.config_file_path,
             "transaction",
             "submit",
-            "--authorization-message",
-            authorization_message,
-            "--signer",
+            "--execution-message",
+            execution_message,
+            "--signature",
             &format!("{address}={signature}"),
         ],
         "",
@@ -986,11 +972,10 @@ pub async fn submits_chain_signed_offline_with_next_nonce(env: &TestEnv) {
             env,
             second["signatures"][0]["address"].as_str().unwrap(),
             second["signatures"][0]["signature"].as_str().unwrap(),
-            second["authorization_message"].as_str().unwrap(),
+            second["execution_message"].as_str().unwrap(),
         ),
         &format!(
-            "authorization message uses nonce value {first_next}, but nonce account {} currently \
-             has",
+            "execution message uses nonce value {first_next}, but nonce account {} currently has",
             test.nonce_account
         ),
     );
@@ -1000,7 +985,7 @@ pub async fn submits_chain_signed_offline_with_next_nonce(env: &TestEnv) {
             env,
             first["signatures"][0]["address"].as_str().unwrap(),
             first["signatures"][0]["signature"].as_str().unwrap(),
-            first["authorization_message"].as_str().unwrap(),
+            first["execution_message"].as_str().unwrap(),
         ),
         None,
     );
@@ -1012,108 +997,12 @@ pub async fn submits_chain_signed_offline_with_next_nonce(env: &TestEnv) {
             env,
             second["signatures"][0]["address"].as_str().unwrap(),
             second["signatures"][0]["signature"].as_str().unwrap(),
-            second["authorization_message"].as_str().unwrap(),
+            second["execution_message"].as_str().unwrap(),
         ),
         None,
     );
     assert_eq!(test.current_nonce(env).await.to_string(), second_next);
     test.assert_received(env, 2).await;
-}
-
-/// Build a real Submit transaction without the CLI's additional signer validation.
-async fn signed_submit_transaction(
-    env: &TestEnv,
-    nonce: &SubmitTest,
-    authority: &Keypair,
-    message: &v1::Message,
-) -> Transaction {
-    let signer = programmatic_signer(&authority.pubkey());
-    let execute = execute(&nonce.nonce_account, &signer, message);
-    let authorization = authorization_message(&execute, &[authority.pubkey()]).unwrap();
-    let signature = authority.sign_message(&authorization.serialize());
-    Transaction::new_signed_with_payer(
-        &[submit_instruction(
-            vec![Some(signature)],
-            VersionedMessage::V1(authorization),
-        )],
-        Some(&env.payer.pubkey()),
-        &[&env.payer],
-        env.rpc.get_latest_blockhash().await.unwrap(),
-    )
-}
-
-pub async fn rejects_nonce_chain_skips_through_submit(env: &TestEnv) {
-    let authority = Keypair::new();
-    let signer = programmatic_signer(&authority.pubkey());
-    fund(env, &[signer]).await;
-    let chain = SubmitTest::new(env, &signer).await;
-    // Use a separate nonce to execute attempts to skip the chain's predecessor.
-    let attack_nonce = SubmitTest::new(env, &signer).await;
-    let predecessor = chain.execution_message(&[signer]);
-    let commitment = derive_transition_commitment(&VersionedMessage::V1(predecessor));
-    let expected_successor = Nonce {
-        nonce: chain.nonce,
-        ..Nonce::default()
-    }
-    .derive_next_nonce(
-        &spl_nonce_interface::ID,
-        &chain.nonce_account,
-        &TransitionSigner::ADDRESS,
-        &commitment,
-    );
-    let mut successor = chain.execution_message(&[signer]);
-    successor.lifetime_specifier = expected_successor;
-    let presigned_successor = signed_submit_transaction(env, &chain, &authority, &successor).await;
-
-    // The promoted user PDA can advance the other account with itself as transition signer.
-    // That succeeds, but produces a different nonce than the next message was signed for.
-    let attack = advance(
-        &signer,
-        &signer,
-        &chain.nonce_account,
-        chain.nonce,
-        commitment,
-    );
-    let message = v1::Message::try_compile_with_config(
-        &signer,
-        &[attack],
-        attack_nonce.nonce,
-        v1::TransactionConfig::empty(),
-    )
-    .unwrap();
-    let transaction = signed_submit_transaction(env, &attack_nonce, &authority, &message).await;
-    env.rpc
-        .send_and_confirm_transaction(&transaction)
-        .await
-        .unwrap();
-    assert_ne!(chain.current_nonce(env).await, expected_successor);
-
-    let simulation = env
-        .rpc
-        .simulate_transaction_with_config(
-            &presigned_successor,
-            RpcSimulateTransactionConfig {
-                sig_verify: true,
-                commitment: Some(env.rpc.commitment()),
-                ..RpcSimulateTransactionConfig::default()
-            },
-        )
-        .await
-        .unwrap()
-        .value;
-    let nonce_mismatch = ExecutorError::NonceMismatch as u32;
-    let error: TransactionError = simulation
-        .err
-        .expect("presigned successor was unlocked")
-        .into();
-    assert_eq!(
-        error,
-        TransactionError::InstructionError(0, InstructionError::Custom(nonce_mismatch)),
-    );
-    assert!(simulation.logs.unwrap().contains(&format!(
-        "Program {} failed: custom program error: {nonce_mismatch:#x}",
-        spl_message_executor_interface::ID,
-    )));
 }
 
 pub async fn submits_with_durable_nonce(env: &TestEnv) {
@@ -1125,7 +1014,7 @@ pub async fn submits_with_durable_nonce(env: &TestEnv) {
     let test = SubmitTest::new(env, &signer).await;
     let durable_nonce = create_durable_nonce(env, &durable_nonce_authority.pubkey()).await;
     let value = durable_nonce_value(env, &durable_nonce).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -1140,7 +1029,7 @@ pub async fn submits_with_durable_nonce(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--relay-signer",
                 ordinary_path,
@@ -1170,7 +1059,7 @@ pub async fn submits_with_blockhash(env: &TestEnv) {
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
     let blockhash = env.rpc.get_latest_blockhash().await.unwrap();
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1184,7 +1073,7 @@ pub async fn submits_with_blockhash(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &authority_entry,
                 "--blockhash",
                 &Hash::new_unique().to_string(),
@@ -1200,7 +1089,7 @@ pub async fn submits_with_blockhash(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &authority_entry,
                 "--blockhash",
                 &blockhash.to_string(),
@@ -1224,7 +1113,7 @@ pub async fn submits_with_offline_relay_signatures(env: &TestEnv) {
     // The durable nonce authority defaults to the fee payer.
     let durable_nonce = create_durable_nonce(env, &fee_payer.pubkey()).await;
     let value = durable_nonce_value(env, &durable_nonce).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -1240,7 +1129,7 @@ pub async fn submits_with_offline_relay_signatures(env: &TestEnv) {
         let mut args = vec![
             "--output",
             "json",
-            "--signer",
+            "--signature",
             &authority_entry,
             "--durable-nonce",
             &durable_nonce,
@@ -1280,7 +1169,7 @@ pub async fn submits_with_offline_relay_signatures(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &authority_entry,
             "--fee-payer",
             &fee_payer_address,
@@ -1337,7 +1226,7 @@ pub async fn submits_with_offline_durable_nonce_authority(env: &TestEnv) {
     let test = SubmitTest::new(env, &signer).await;
     let durable_nonce = create_durable_nonce(env, &durable_nonce_authority.pubkey()).await;
     let value = durable_nonce_value(env, &durable_nonce).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -1355,7 +1244,7 @@ pub async fn submits_with_offline_durable_nonce_authority(env: &TestEnv) {
         let mut args = vec![
             "--output",
             "json",
-            "--signer",
+            "--signature",
             &authority_entry,
             "--durable-nonce",
             &durable_nonce,
@@ -1404,7 +1293,7 @@ pub async fn submits_with_offline_durable_nonce_authority(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &authority_entry,
                 "--fee-payer",
                 &fee_payer_address,
@@ -1447,7 +1336,7 @@ pub async fn rejects_stale_durable_nonce_value(env: &TestEnv) {
     let durable_nonce = create_durable_nonce(env, &env.payer.pubkey()).await;
     let value = durable_nonce_value(env, &durable_nonce).await;
     let stale = Hash::new_unique();
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1459,7 +1348,7 @@ pub async fn rejects_stale_durable_nonce_value(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--durable-nonce",
                 &durable_nonce.to_string(),
@@ -1483,7 +1372,7 @@ pub async fn rejects_durable_nonce_authority_mismatch(env: &TestEnv) {
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
     let durable_nonce = create_durable_nonce(env, &durable_nonce_authority.pubkey()).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1496,7 +1385,7 @@ pub async fn rejects_durable_nonce_authority_mismatch(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &signature_entry(&authority, &message),
                 "--durable-nonce",
                 &durable_nonce.to_string(),
@@ -1529,16 +1418,16 @@ pub async fn submits_unsigned_message_with_external_signature(env: &TestEnv) {
         &[],
     );
     assert_eq!(unsigned["signatures"], serde_json::json!([]));
-    let authorization_message = unsigned["authorization_message"].as_str().unwrap();
+    let encoded_message = unsigned["execution_message"].as_str().unwrap();
 
     // The external signer, e.g. an HSM, signs the decoded message bytes as-is.
-    let signature = authority.sign_message(&BASE64_STANDARD.decode(authorization_message).unwrap());
+    let signature = authority.sign_message(&BASE64_STANDARD.decode(encoded_message).unwrap());
     assert_submitted(
         &submit_signed(
             env,
             &authority.pubkey().to_string(),
             &signature.to_string(),
-            authorization_message,
+            encoded_message,
         ),
         None,
     );
@@ -1580,7 +1469,7 @@ pub async fn dry_runs_without_relay_signers(env: &TestEnv) {
     let fee_payer = Keypair::new();
     fund(env, &[signer, ordinary.pubkey(), fee_payer.pubkey()]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer, ordinary.pubkey()]),
         &test.nonce_account,
         &signer,
@@ -1591,7 +1480,7 @@ pub async fn dry_runs_without_relay_signers(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &signature_entry(&authority, &message),
             "--fee-payer",
             &fee_payer.pubkey().to_string(),
@@ -1635,7 +1524,7 @@ pub async fn dry_runs_without_relay_signers(env: &TestEnv) {
         env,
         &message,
         &[
-            "--signer",
+            "--signature",
             &signature_entry(&authority, &message),
             "--fee-payer",
             &fee_payer.pubkey().to_string(),
@@ -1682,7 +1571,7 @@ pub async fn dry_runs_with_durable_nonce(env: &TestEnv) {
     let test = SubmitTest::new(env, &signer).await;
     let durable_nonce = create_durable_nonce(env, &durable_nonce_authority.pubkey()).await;
     let value = durable_nonce_value(env, &durable_nonce).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1696,7 +1585,7 @@ pub async fn dry_runs_with_durable_nonce(env: &TestEnv) {
             env,
             &message,
             &[
-                "--signer",
+                "--signature",
                 &authority_entry,
                 "--durable-nonce",
                 &durable_nonce,
@@ -1735,7 +1624,7 @@ pub async fn dry_run_reports_failed_simulation(env: &TestEnv) {
     // The derived signer is unfunded, so its transfer fails.
     let signer = programmatic_signer(&authority.pubkey());
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1745,18 +1634,18 @@ pub async fn dry_run_reports_failed_simulation(env: &TestEnv) {
     let output = dry_run(
         env,
         &message,
-        &["--signer", &signature_entry(&authority, &message)],
+        &["--signature", &signature_entry(&authority, &message)],
     );
     assert_failure(&output, "simulation failed");
     assert_failure(&output, "Logs:\nProgram ");
 }
 
-/// A dry run still needs the authority signatures, since Submit checks them.
+/// A dry run still needs the authority signatures, since the program checks them.
 pub async fn dry_run_requires_authority_signatures(env: &TestEnv) {
     let authority = Keypair::new();
     let signer = programmatic_signer(&authority.pubkey());
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1856,7 +1745,7 @@ async fn submit_with_compute_budget_flags(env: &TestEnv, flags: BudgetFlags) {
     let signer = programmatic_signer(&authority.pubkey());
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
@@ -1864,7 +1753,7 @@ async fn submit_with_compute_budget_flags(env: &TestEnv, flags: BudgetFlags) {
     );
     let authority_entry = signature_entry(&authority, &message);
     let flag_args = flags.args();
-    let mut args = vec!["--signer", authority_entry.as_str()];
+    let mut args = vec!["--signature", authority_entry.as_str()];
     args.extend(flag_args.iter().map(String::as_str));
 
     let output = submit(env, &message, &args, "");
@@ -1899,14 +1788,14 @@ pub async fn rejects_limits_below_usage(env: &TestEnv) {
     let signer = programmatic_signer(&authority.pubkey());
     fund(env, &[signer]).await;
     let test = SubmitTest::new(env, &signer).await;
-    let message = build_authorization_message(
+    let message = build_execution_message(
         &test.execution_message(&[signer]),
         &test.nonce_account,
         &signer,
         &[authority.pubkey()],
     );
     let authority_entry = signature_entry(&authority, &message);
-    // Each failure leaves the nonce unchanged, so the same authorization message is reused.
+    // Each failure leaves the nonce unchanged, so the same execution message is reused.
     for (flag, limit, expected) in [
         ("--with-compute-unit-limit", "1000", "exceeded CUs meter"),
         (
@@ -1918,7 +1807,7 @@ pub async fn rejects_limits_below_usage(env: &TestEnv) {
         let output = submit(
             env,
             &message,
-            &["--signer", &authority_entry, flag, limit],
+            &["--signature", &authority_entry, flag, limit],
             "",
         );
         assert_failure(&output, expected);

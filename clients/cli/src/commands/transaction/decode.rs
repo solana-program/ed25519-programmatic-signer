@@ -3,7 +3,6 @@ use {
     base64::{Engine, prelude::BASE64_STANDARD},
     solana_instruction::{AccountMeta, Instruction},
     solana_message::{VersionedMessage, v1},
-    solana_sanitize::Sanitize,
     spl_ed25519_programmatic_signer_interface::instruction::is_allowed_self_instruction,
     std::collections::BTreeSet,
 };
@@ -37,11 +36,10 @@ pub(super) fn read_payload_message(
 
 /// Validate that `message` is a v1 message allowed inside an execution message (no transaction
 /// config fields and no disallowed self-invocations).
-pub(super) fn validate_payload_message(message: VersionedMessage) -> Result<v1::Message> {
+fn validate_payload_message(message: VersionedMessage) -> Result<v1::Message> {
     let VersionedMessage::V1(message) = message else {
         bail!("the program supports only v1 messages");
     };
-    message.sanitize().context("invalid message")?;
     ensure!(
         message.config == v1::TransactionConfig::default(),
         "message must not set transaction config fields, which only apply to top-level \
@@ -59,14 +57,14 @@ pub(super) fn validate_payload_message(message: VersionedMessage) -> Result<v1::
     Ok(message)
 }
 
-/// Read an authorization message the signer program accepts.
-pub(super) fn read_authorization_message(input: &str) -> Result<v1::Message> {
-    let VersionedMessage::V1(message) = read_message(input, "authorization message")? else {
-        bail!("the signer program supports only v1 authorization messages");
+/// Read a v1 execution message.
+pub(super) fn read_execution_message(input: &str) -> Result<v1::Message> {
+    let VersionedMessage::V1(message) = read_message(input, "execution message")? else {
+        bail!("the program supports only v1 execution messages");
     };
     ensure!(
         message.config == v1::TransactionConfig::default(),
-        "authorization message must not set transaction config fields"
+        "execution message must not set transaction config fields"
     );
     Ok(message)
 }

@@ -147,17 +147,17 @@ impl SignTestEnv {
     }
 
     /// The size of the relay transaction `transaction submit --sign-only` builds for the
-    /// authorization message, with the authority as fee payer and no durable nonce. This is the
+    /// execution message, with the authority as fee payer and no durable nonce. This is the
     /// smallest relay transaction for it, which `transaction sign` checks fits.
     fn relay_transaction_size(&self) -> usize {
-        let authorization_message = self.expected(&self.authority_addresses()).serialize();
+        let execution_message = self.expected(&self.authority_addresses()).serialize();
         let authority_entry = format!(
             "{}={}",
             self.authority.pubkey(),
-            self.authority.sign_message(&authorization_message)
+            self.authority.sign_message(&execution_message)
         );
         let blockhash = Hash::new_from_array([7; 32]).to_string();
-        let encoded = BASE64_STANDARD.encode(&authorization_message);
+        let encoded = BASE64_STANDARD.encode(&execution_message);
         let authority_forwarded = self.execution_message.account_keys
             [..usize::from(self.execution_message.header.num_required_signatures)]
             .contains(&self.authority.pubkey());
@@ -166,9 +166,9 @@ impl SignTestEnv {
             &self.config,
             "transaction",
             "submit",
-            "--authorization-message",
+            "--execution-message",
             &encoded,
-            "--signer",
+            "--signature",
             &authority_entry,
             "--fee-payer",
             &self.keypair_file,
@@ -610,7 +610,6 @@ fn size_test_env(authority_forwarded: bool) -> SignTestEnv {
     env
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "authority only")]
 #[test_case(true; "authority also forwarded")]
 fn rejects_relay_transaction_over_transaction_size_before_loading_signer(
@@ -627,7 +626,6 @@ fn rejects_relay_transaction_over_transaction_size_before_loading_signer(
     ));
 }
 
-#[ignore = "temporarily disabled during single-program CLI migration"]
 #[test_case(false; "authority only")]
 #[test_case(true; "authority also forwarded")]
 fn signs_when_relay_transaction_is_at_transaction_size_limit(authority_forwarded: bool) {
