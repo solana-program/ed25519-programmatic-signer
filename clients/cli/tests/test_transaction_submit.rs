@@ -248,16 +248,171 @@ fn accepts_authority_signatures_and_forwarded_signers() {
     env.assert_passes_offline_checks(&output);
 }
 
-#[test]
-fn accepts_fee_payer_as_forwarded_signer() {
+#[test_case(false, false; "fee payer online")]
+#[test_case(false, true; "fee payer sign only")]
+#[test_case(true, false; "durable nonce authority online")]
+#[test_case(true, true; "durable nonce authority sign only")]
+fn rejects_implicit_local_relay_signer_for_forwarded_signer(
+    durable_nonce_authority: bool,
+    sign_only: bool,
+) {
     let env = SubmitTestEnv::new();
+    let authority_entry = env.authority_entry();
+    let ordinary_file = env.keypair_file(&env.ordinary);
+    let durable_nonce = env.durable_nonce.to_string();
+    let blockhash = env.durable_nonce_value.to_string();
+    let mut args = vec!["--signature", &authority_entry];
+    if durable_nonce_authority {
+        args.extend([
+            "--durable-nonce",
+            &durable_nonce,
+            "--durable-nonce-authority",
+            &ordinary_file,
+        ]);
+    } else {
+        args.extend(["--fee-payer", &ordinary_file]);
+    }
+    if sign_only {
+        args.extend(["--blockhash", &blockhash, "--sign-only", "--yes"]);
+    }
+    assert_failure(
+        &env.submit_message(&args),
+        &format!(
+            "{} is a forwarded signer on the execution message and is also a local fee payer or \
+             durable nonce authority. Pass it explicitly with --relay-signer if you intend to \
+             forward its signature into the execution message",
+            env.ordinary.pubkey()
+        ),
+    );
+}
+
+#[test_case(false; "keypair file")]
+#[test_case(true; "address of already-loaded fee payer")]
+fn accepts_fee_payer_as_forwarded_signer_with_explicit_relay_signer(by_address: bool) {
+    let env = SubmitTestEnv::new();
+    let ordinary_file = env.keypair_file(&env.ordinary);
+    let ordinary_address = env.ordinary.pubkey().to_string();
+    let relay_signer = if by_address {
+        ordinary_address.as_str()
+    } else {
+        ordinary_file.as_str()
+    };
     let output = env.submit_message(&[
         "--signature",
         &env.authority_entry(),
         "--fee-payer",
-        &env.keypair_file(&env.ordinary),
+        &ordinary_file,
+        "--relay-signer",
+        relay_signer,
     ]);
     env.assert_passes_offline_checks(&output);
+
+    let run = env.sign_only(&[
+        "--fee-payer",
+        &ordinary_file,
+        "--relay-signer",
+        relay_signer,
+        "--yes",
+    ]);
+    assert!(run.absent.is_empty());
+    assert_eq!(run.signers.len(), 1);
+    assert!(run.signers[0].starts_with(&format!("{ordinary_address}=")));
+}
+
+#[test_case(false, false; "fee payer online")]
+#[test_case(false, true; "fee payer sign only")]
+#[test_case(true, false; "durable nonce authority online")]
+#[test_case(true, true; "durable nonce authority sign only")]
+fn rejects_implicit_local_relay_signer_for_required_relay_signer(
+    durable_nonce_authority: bool,
+    sign_only: bool,
+) {
+    let env = SubmitTestEnv::new();
+    let recipient = Address::new_unique();
+    let nonce_authority = programmatic_signer(&env.authority.pubkey());
+    let execution_message = v1::Message::try_compile_with_config(
+        &nonce_authority,
+        &[transfer(&nonce_authority, &recipient, 1)],
+        Hash::new_unique(),
+        v1::TransactionConfig::empty(),
+    )
+    .unwrap();
+    let required = if durable_nonce_authority {
+        &env.ordinary
+    } else {
+        &env.fee_payer
+    };
+    let message = build_execution_message_with_relay_signers(
+        &execution_message,
+        &env.nonce_account,
+        &nonce_authority,
+        &[env.authority.pubkey()],
+        &[required.pubkey()],
+    );
+    let encoded = encode(&message);
+    let authority_entry = signature_entry(&env.authority, &message);
+    let required_file = env.keypair_file(required);
+    let durable_nonce = env.durable_nonce.to_string();
+    let blockhash = env.durable_nonce_value.to_string();
+    let mut args = vec!["--signature", &authority_entry];
+    if durable_nonce_authority {
+        args.extend([
+            "--durable-nonce",
+            &durable_nonce,
+            "--durable-nonce-authority",
+            &required_file,
+        ]);
+    }
+    if sign_only {
+        args.extend(["--blockhash", &blockhash, "--sign-only", "--yes"]);
+    }
+    assert_failure(
+        &env.submit(&encoded, &args),
+        &format!(
+            "{} is a required relay signer on the execution message and is also a local fee payer \
+             or durable nonce authority. Pass it explicitly with --relay-signer, or approve with \
+             --signature",
+            required.pubkey()
+        ),
+    );
+
+    // Approving via `--signature` or opting in via `--relay-signer <address>` succeeds.
+    if !durable_nonce_authority && !sign_only {
+        let required_sig = signature_entry(required, &message);
+        let output = env.submit(
+            &encoded,
+            &[
+                "--output",
+                "json",
+                "--signature",
+                &authority_entry,
+                "--signature",
+                &required_sig,
+                "--blockhash",
+                &blockhash,
+                "--sign-only",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data = serde_json::from_slice::<CliSignOnlyData>(&output.stdout).unwrap();
+        assert!(data.absent.is_empty());
+
+        let required_address = required.pubkey().to_string();
+        let output = env.submit(
+            &encoded,
+            &[
+                "--signature",
+                &authority_entry,
+                "--relay-signer",
+                &required_address,
+            ],
+        );
+        env.assert_passes_offline_checks(&output);
+    }
 }
 
 #[test_case("!", "invalid base64 execution message"; "invalid base64")]
@@ -1573,6 +1728,78 @@ fn rejects_promoted_pda_in_signature_and_relay_signer() {
         ]),
         &format!(
             "durable nonce authority {pda} is off-curve and cannot produce Ed25519 signatures"
+        ),
+    );
+}
+
+#[test]
+fn fee_payer_as_forwarded_signer_works_with_dry_run_sign_only_and_relay_signature() {
+    let env = SubmitTestEnv::new();
+    let ordinary_file = env.keypair_file(&env.ordinary);
+    let ordinary_address = env.ordinary.pubkey().to_string();
+
+    // --dry-run allows an implicit local fee payer.
+    let output = env.submit_message(&[
+        "--signature",
+        &env.authority_entry(),
+        "--fee-payer",
+        &ordinary_file,
+        "--dry-run",
+    ]);
+    env.assert_passes_offline_checks(&output);
+
+    // Address-only --sign-only leaves the overlapping fee payer / forwarded signer absent.
+    let run = env.sign_only(&["--fee-payer", &ordinary_address]);
+    assert!(run.signers.is_empty());
+    assert_eq!(run.absent, [ordinary_address.as_str()]);
+
+    // A detached --relay-signature satisfies both fee payer and forwarded signer when given by
+    // address, and conflicts when the fee payer is loaded as a local keypair.
+    let message_bytes = BASE64_STANDARD
+        .decode(run.message.as_ref().unwrap())
+        .unwrap();
+    let relay_entry = format!(
+        "{ordinary_address}={}",
+        env.ordinary.sign_message(&message_bytes)
+    );
+    let with_sig = env.sign_only(&[
+        "--fee-payer",
+        &ordinary_address,
+        "--relay-signature",
+        &relay_entry,
+    ]);
+    assert_eq!(with_sig.message, run.message);
+    assert_eq!(with_sig.signers, [relay_entry.as_str()]);
+    assert!(with_sig.absent.is_empty());
+
+    let online = env.submit_message(&[
+        "--signature",
+        &env.authority_entry(),
+        "--fee-payer",
+        &ordinary_address,
+        "--durable-nonce",
+        &env.durable_nonce.to_string(),
+        "--blockhash",
+        &env.durable_nonce_value.to_string(),
+        "--relay-signature",
+        &relay_entry,
+    ]);
+    env.assert_passes_offline_checks(&online);
+
+    assert_failure(
+        &env.submit_message(&[
+            "--signature",
+            &env.authority_entry(),
+            "--fee-payer",
+            &ordinary_file,
+            "--blockhash",
+            &Hash::new_unique().to_string(),
+            "--relay-signature",
+            &relay_entry,
+        ]),
+        &format!(
+            "{} has both a local signer and a --relay-signature",
+            env.ordinary.pubkey()
         ),
     );
 }

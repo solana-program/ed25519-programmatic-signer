@@ -601,7 +601,12 @@ pub async fn submits_with_fee_payer_as_forwarded_signer(env: &TestEnv) {
         &submit(
             env,
             &message,
-            &["--signature", &signature_entry(&authority, &message)],
+            &[
+                "--signature",
+                &signature_entry(&authority, &message),
+                "--relay-signer",
+                &env.payer_address,
+            ],
             "y",
         ),
         Some(Summary {
@@ -719,6 +724,100 @@ pub async fn submits_with_authority_as_execution_message_non_signer(env: &TestEn
         env.rpc.get_balance(&authority.pubkey()).await.unwrap(),
         TRANSFER_AMOUNT
     );
+}
+
+/// An authority paying the relay transaction fee does not leak its own signer privilege into
+/// payload CPIs unless explicitly opted in via `--relay-signer` (`Execute::relay_signers`).
+pub async fn fee_payer_authority_does_not_leak_signer_privilege_into_payload(env: &TestEnv) {
+    let authority = Keypair::new();
+    let signer = programmatic_signer(&authority.pubkey());
+    fund(env, &[signer, authority.pubkey()]).await;
+    let authority_file = keypair_file(&authority);
+    let authority_path = authority_file.path().to_str().unwrap();
+
+    // Authority pays relay fees for a payload where authority is only a transfer recipient:
+    // succeeds with empty `relay_signers` and shows no forwarded-signer confirmation prompt.
+    let receive_test = SubmitTest::new(env, &signer).await;
+    let receive_execution = v1::Message::try_compile_with_config(
+        &signer,
+        &[transfer(&signer, &authority.pubkey(), TRANSFER_AMOUNT)],
+        receive_test.nonce,
+        v1::TransactionConfig::empty(),
+    )
+    .unwrap();
+    let receive_msg = build_execution_message(
+        &receive_execution,
+        &receive_test.nonce_account,
+        &signer,
+        &[authority.pubkey()],
+    );
+    let balance_before = env.rpc.get_balance(&authority.pubkey()).await.unwrap();
+    assert_submitted(
+        &submit(
+            env,
+            &receive_msg,
+            &[
+                "--signature",
+                &signature_entry(&authority, &receive_msg),
+                "--fee-payer",
+                authority_path,
+            ],
+            "",
+        ),
+        None,
+    );
+    assert_ne!(receive_test.current_nonce(env).await, receive_test.nonce);
+    assert!(env.rpc.get_balance(&authority.pubkey()).await.unwrap() > balance_before);
+
+    // Authority pays relay fees for a payload that also debits authority's own wallet:
+    // without `--relay-signer`, authority is omitted from `relay_signers` so the payload fails
+    // and the nonce stays unchanged.
+    let dual_test = SubmitTest::new(env, &signer).await;
+    let dual_msg = build_execution_message(
+        &dual_test.execution_message(&[signer, authority.pubkey()]),
+        &dual_test.nonce_account,
+        &signer,
+        &[authority.pubkey()],
+    );
+    let authority_entry = signature_entry(&authority, &dual_msg);
+    let stripped = submit(
+        env,
+        &dual_msg,
+        &[
+            "--signature",
+            &authority_entry,
+            "--fee-payer",
+            authority_path,
+        ],
+        "",
+    );
+    assert_failure(&stripped, "missing required signature");
+    dual_test.assert_received(env, 0).await;
+    assert_eq!(dual_test.current_nonce(env).await, dual_test.nonce);
+
+    // Passing `--relay-signer` explicitly includes authority in `relay_signers`, prompts for
+    // confirmation, and executes both transfers atomically.
+    assert_submitted(
+        &submit(
+            env,
+            &dual_msg,
+            &[
+                "--signature",
+                &authority_entry,
+                "--fee-payer",
+                authority_path,
+                "--relay-signer",
+                authority_path,
+            ],
+            "y",
+        ),
+        Some(Summary {
+            authorities: &[authority.pubkey()],
+            forwarded_signers: &[authority.pubkey()],
+            confirmed_by: &[authority.pubkey()],
+        }),
+    );
+    dual_test.assert_received(env, 2).await;
 }
 
 pub async fn rejects_nonce_authority_mismatch(env: &TestEnv) {

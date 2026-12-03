@@ -81,10 +81,11 @@ use {
         test_transaction_submit::{
             cancels_when_forwarded_signer_declines, dry_run_reports_failed_simulation,
             dry_run_requires_authority_signatures, dry_runs_with_durable_nonce,
-            dry_runs_without_relay_signers, rejects_durable_nonce_authority_mismatch,
-            rejects_expired_execution_message, rejects_limits_below_usage,
-            rejects_nonce_authority_mismatch, rejects_stale_durable_nonce_value,
-            submits_authority_signatures_in_any_order,
+            dry_runs_without_relay_signers,
+            fee_payer_authority_does_not_leak_signer_privilege_into_payload,
+            rejects_durable_nonce_authority_mismatch, rejects_expired_execution_message,
+            rejects_limits_below_usage, rejects_nonce_authority_mismatch,
+            rejects_stale_durable_nonce_value, submits_authority_signatures_in_any_order,
             submits_authority_signed_transfer_and_rejects_replay,
             submits_chain_signed_offline_with_next_nonce, submits_quietly_without_confirmation,
             submits_unsigned_message_with_external_signature,
@@ -226,6 +227,11 @@ fn main() -> ExitCode {
         async_trial!(submits_with_forwarded_authority, env, runtime_handle),
         async_trial!(
             submits_with_authority_as_execution_message_non_signer,
+            env,
+            runtime_handle
+        ),
+        async_trial!(
+            fee_payer_authority_does_not_leak_signer_privilege_into_payload,
             env,
             runtime_handle
         ),
