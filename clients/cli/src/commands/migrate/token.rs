@@ -145,8 +145,8 @@ pub(super) async fn run(
     if let Ok(guard) = source_account.get_extension::<CpiGuard>() {
         ensure!(
             !bool::from(guard.lock_cpi),
-            "token account {source} has the CPI guard enabled, which blocks transfers via CPI \
-             during Execute. Disable it first"
+            "token account {source} has the CPI guard enabled, which blocks transfers via CPI. \
+             Disable it first"
         );
     }
 

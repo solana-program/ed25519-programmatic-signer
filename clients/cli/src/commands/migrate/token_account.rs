@@ -143,7 +143,7 @@ pub(super) async fn run(
         ensure!(
             !bool::from(guard.lock_cpi),
             "token account {address} has the CPI guard enabled, which blocks changing its \
-             authorities via CPI during Execute. Disable it first"
+             authorities via CPI. Disable it first"
         );
     }
     let moves_owner = roles.contains(&AuthorityType::Owner);
