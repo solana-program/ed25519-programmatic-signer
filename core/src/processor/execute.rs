@@ -90,7 +90,7 @@ pub fn process_execute<S: SignatureScheme>(
     };
     let consume = parse_consume_nonce::<S>(program_id, &message, consume_ix)?;
 
-    validate_self_invocations::<S>(consume_ix.program_id_index, rest)?;
+    validate_self_invocations(consume_ix.program_id_index, rest)?;
     validate_nonce_account(
         program_id,
         &accounts[consume.nonce_account],
@@ -179,14 +179,12 @@ fn parse_consume_nonce<S: SignatureScheme>(
     })
 }
 
-fn validate_self_invocations<S: SignatureScheme>(
+fn validate_self_invocations(
     self_program_index: u8,
     instructions: &[CompiledInstruction],
 ) -> ProgramResult {
     for ix in instructions {
-        if ix.program_id_index == self_program_index
-            && !is_allowed_self_instruction::<S::Signature>(&ix.data)
-        {
+        if ix.program_id_index == self_program_index && !is_allowed_self_instruction(&ix.data) {
             return Err(Error::DisallowedSelfInvocation.into());
         }
     }
