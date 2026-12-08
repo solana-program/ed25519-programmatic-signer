@@ -130,6 +130,10 @@ pub(super) fn run(command: SignCommand, client: &Client, output: OutputFormat) -
         v1::MAX_SIGNATURES
     );
     for authority in &authorities {
+        ensure!(
+            authority.is_on_curve(),
+            "Authority {authority} is off-curve and cannot produce Ed25519 signatures"
+        );
         let pda = ProgrammaticSigner::derive_address(
             &spl_ed25519_programmatic_signer_interface::id(),
             authority,
@@ -167,6 +171,17 @@ pub(super) fn run(command: SignCommand, client: &Client, output: OutputFormat) -
             "Required relay signer {signer}'s derived signer {pda} is the nonce authority or a \
              signer on the message, so its signature would promote it. Pass it with --authority \
              instead"
+        );
+        ensure!(
+            signer.is_on_curve(),
+            "Required relay signer {signer} is off-curve and cannot produce Ed25519 signatures"
+        );
+    }
+    for signer in &forwarded_signers {
+        ensure!(
+            signer.is_on_curve(),
+            "Forwarded signer {signer} is off-curve and cannot produce Ed25519 signatures. If it \
+             is a programmatic signer PDA, pass its authority with --authority"
         );
     }
 

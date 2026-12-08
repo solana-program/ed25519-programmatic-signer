@@ -815,8 +815,21 @@ fn independent_signers_produce_identical_messages() {
 #[test]
 fn rejects_signer_outside_explicit_authorities() {
     let mut env = SignTestEnv::new();
+    let second = Keypair::new_from_array([4; 32]).pubkey();
+    let second_pda = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &second,
+    );
+    env.execution_message = v1::Message::try_compile_with_config(
+        &second_pda,
+        &[transfer(&second_pda, &Address::new_from_array([3; 32]), 1)],
+        Hash::default(),
+        v1::TransactionConfig::empty(),
+    )
+    .unwrap();
+    env.encoded = BASE64_STANDARD.encode(env.execution_message.serialize());
     env.authorities.clear();
-    env.add_nonce_authority(Keypair::new_from_array([4; 32]).pubkey());
+    env.add_nonce_authority(second);
     env.reject("is not in the supplied --authority list");
 }
 
@@ -1482,3 +1495,74 @@ fn summary_excludes_message_only_authority_from_cpi_signers() {
     );
 }
 
+#[test]
+fn rejects_off_curve_authority() {
+    let mut env = SignTestEnv::new();
+    let off_curve = env.pda;
+    let chained = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &off_curve,
+    );
+    env.set_instructions(&[transfer(&chained, &Address::new_from_array([3; 32]), 1)]);
+    env.nonce_authority = chained.to_string();
+    env.authorities = vec![off_curve.to_string()];
+    env.break_keypair();
+    env.reject(&format!(
+        "Authority {off_curve} is off-curve and cannot produce Ed25519 signatures"
+    ));
+}
+
+#[test]
+fn rejects_off_curve_required_relay_signer() {
+    let env = SignTestEnv::new();
+    let off_curve = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &Address::new_from_array([42; 32]),
+    );
+    let address = off_curve.to_string();
+    env.break_keypair();
+    let output = run_psigner_with_input(
+        &env.args(&[
+            "--required-relay-signer",
+            &address,
+            "--signer",
+            &env.keypair_file,
+            "--quiet",
+            "--yes",
+        ]),
+        "",
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "Required relay signer {off_curve} is off-curve and cannot produce Ed25519 signatures"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test_case(false; "message signer")]
+#[test_case(true; "nonce authority")]
+fn rejects_off_curve_forwarded_signer(as_nonce_authority: bool) {
+    let mut env = SignTestEnv::new();
+    let unlisted_authority = Keypair::new_from_array([9; 32]).pubkey();
+    let unlisted_pda = ProgrammaticSigner::derive_address(
+        &spl_ed25519_programmatic_signer_interface::id(),
+        &unlisted_authority,
+    );
+    if as_nonce_authority {
+        env.nonce_authority = unlisted_pda.to_string();
+    } else {
+        let pda = env.pda;
+        env.set_instructions(&[
+            transfer(&pda, &Address::new_from_array([3; 32]), 1),
+            transfer(&unlisted_pda, &Address::new_from_array([4; 32]), 1),
+        ]);
+    }
+    env.break_keypair();
+    env.reject(&format!(
+        "Forwarded signer {unlisted_pda} is off-curve and cannot produce Ed25519 signatures. If \
+         it is a programmatic signer PDA, pass its authority with --authority"
+    ));
+}
