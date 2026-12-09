@@ -12,12 +12,8 @@ import {
     fixEncoderSize,
     getBytesDecoder,
     getBytesEncoder,
-    getDiscriminatedUnionDecoder,
-    getDiscriminatedUnionEncoder,
     getStructDecoder,
     getStructEncoder,
-    getTupleDecoder,
-    getTupleEncoder,
     getU8Decoder,
     getU8Encoder,
     type FixedSizeCodec,
@@ -26,34 +22,21 @@ import {
     type ReadonlyUint8Array,
 } from '@solana/kit';
 
-export type AuthoritySignature = {
-    accountIndex: number;
-    signature: { __kind: 'Ed25519'; fields: readonly [ReadonlyUint8Array] };
-};
+export type AuthoritySignature = { accountIndex: number; signature: ReadonlyUint8Array };
 
 export type AuthoritySignatureArgs = AuthoritySignature;
 
 export function getAuthoritySignatureEncoder(): FixedSizeEncoder<AuthoritySignatureArgs> {
     return getStructEncoder([
         ['accountIndex', getU8Encoder()],
-        [
-            'signature',
-            getDiscriminatedUnionEncoder([
-                ['Ed25519', getStructEncoder([['fields', getTupleEncoder([fixEncoderSize(getBytesEncoder(), 64)])]])],
-            ]),
-        ],
+        ['signature', fixEncoderSize(getBytesEncoder(), 64)],
     ]);
 }
 
 export function getAuthoritySignatureDecoder(): FixedSizeDecoder<AuthoritySignature> {
     return getStructDecoder([
         ['accountIndex', getU8Decoder()],
-        [
-            'signature',
-            getDiscriminatedUnionDecoder([
-                ['Ed25519', getStructDecoder([['fields', getTupleDecoder([fixDecoderSize(getBytesDecoder(), 64)])]])],
-            ]),
-        ],
+        ['signature', fixDecoderSize(getBytesDecoder(), 64)],
     ]);
 }
 
