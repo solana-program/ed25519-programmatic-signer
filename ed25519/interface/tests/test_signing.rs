@@ -6,7 +6,7 @@ use {
     solana_signer::{Signer, SignerError},
     spl_ed25519_programmatic_signer_interface::{
         id,
-        instruction::{AccountIndex, AuthoritySignature, Instruction, SchemeSignature},
+        instruction::{AccountIndex, AuthoritySignature, Instruction},
         signing::{sign_and_execute, sign_execution_message},
     },
     spl_programmatic_signer_core::{message::execution_message, pda::ProgrammaticSigner},
@@ -132,7 +132,7 @@ fn signs_multiple_authorities_in_account_index_order() {
                 .unwrap();
             AuthoritySignature {
                 account_index: AccountIndex::try_from(index).unwrap(),
-                signature: SchemeSignature::Ed25519(kp.sign_message(&message_bytes)),
+                signature: kp.sign_message(&message_bytes),
             }
         })
         .collect::<Vec<_>>();
@@ -177,9 +177,7 @@ fn sign_and_execute_builds_valid_execute_instruction() {
                 signatures,
                 vec![AuthoritySignature {
                     account_index: 1,
-                    signature: SchemeSignature::Ed25519(
-                        authority.sign_message(&message.serialize())
-                    ),
+                    signature: authority.sign_message(&message.serialize()),
                 }]
             );
             assert!(relay_signers.is_empty());

@@ -73,7 +73,7 @@ const getExecuteAccounts = (
             })),
         ],
         relaySigners: [...(config.relaySigners ?? [])],
-        signatures: [{ accountIndex: 1, signature: { __kind: 'Ed25519', fields: [new Uint8Array(64)] } }],
+        signatures: [{ accountIndex: 1, signature: new Uint8Array(64) }],
     });
     expect(instruction.programAddress).toBe(ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS);
     return instruction.accounts;
@@ -204,20 +204,18 @@ describe('execute remaining account resolver', () => {
 });
 
 describe('execute wire format', () => {
-    it('encodes AuthoritySignature with accountIndex and tagged 64-byte Ed25519 signature', () => {
+    it('encodes AuthoritySignature with accountIndex and 64-byte signature', () => {
         const codec = getAuthoritySignatureCodec();
-        const sigA = { __kind: 'Ed25519' as const, fields: [new Uint8Array(64).fill(3)] as const };
+        const sigA = new Uint8Array(64).fill(3);
 
         const encoded = codec.encode({ accountIndex: 2, signature: sigA });
-        expect(encoded.length).toBe(66);
+        expect(encoded.length).toBe(65);
         expect(encoded[0]).toBe(2);
-        expect(encoded[1]).toBe(0);
         expect(codec.decode(encoded)).toEqual({ accountIndex: 2, signature: sigA });
     });
 
     it('matches the Rust Execute wire format including ShortU16 lengths', () => {
-        const sigBytes = new Uint8Array(64).fill(9);
-        const sig = { __kind: 'Ed25519' as const, fields: [sigBytes] as const };
+        const sig = new Uint8Array(64).fill(9);
         const largeData = new Uint8Array(130).fill(0xab);
         const expectedNonceBytes = addressEncoder.encode(EXPECTED_NONCE);
 
@@ -241,8 +239,7 @@ describe('execute wire format', () => {
             3, // Execute discriminator
             1, // signatures len (u8)
             1, // signatures[0].accountIndex
-            0, // signatures[0].signature scheme tag (Ed25519)
-            ...sigBytes,
+            ...sig,
             1, // relaySigners len (u8)
             1, // relaySigners[0]
             2, // header.numRequiredSignatures
