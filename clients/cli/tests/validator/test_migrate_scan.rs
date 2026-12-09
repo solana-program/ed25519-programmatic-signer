@@ -54,6 +54,7 @@ pub async fn scans_owner_for_migrations(env: &TestEnv) {
     assert!(output.program.unwrap().is_empty());
     assert!(output.mint.unwrap().is_empty());
     assert!(output.token.unwrap().is_empty());
+    assert!(output.token_close_authority.unwrap().is_empty());
     let sol = output.sol.unwrap();
     assert_eq!(sol.lamports, 0);
     assert!(sol.command.is_none());
@@ -176,6 +177,58 @@ pub async fn scans_owner_for_migrations(env: &TestEnv) {
     // An empty account is listed, since `migrate token` closes it.
     let empty_mint = test_migrate_token::create_mint(env, &token, &[]).await;
     let empty_account = mint_tokens(env, &token, &empty_mint, &owner.pubkey(), 0).await;
+
+    // Token accounts someone else owns are listed separately where the owner is the close
+    // authority, in each token account layout.
+    let close_only_account =
+        mint_to_new_account(env, &token, &held_mint, &other.pubkey(), 20).await;
+    let close_only_2022_account =
+        mint_to_new_account(env, &token_2022, &held_2022_mint, &other.pubkey(), 2).await;
+    let close_only_extended_account = create_token_account(
+        env,
+        &token_2022,
+        &held_2022_mint,
+        &other.pubkey(),
+        &[ExtensionType::ImmutableOwner],
+        3,
+    )
+    .await;
+    // Revoking the close authority leaves the owner's address in the account data.
+    let revoked_close_account =
+        mint_to_new_account(env, &token, &held_mint, &other.pubkey(), 4).await;
+    let set_close_authority = |token_program, account, current: &Keypair| {
+        set_authority(
+            token_program,
+            account,
+            Some(&owner.pubkey()),
+            AuthorityType::CloseAccount,
+            &current.pubkey(),
+            &[],
+        )
+        .unwrap()
+    };
+    send(
+        env,
+        &[
+            set_close_authority(&token, &close_only_account, &other),
+            set_close_authority(&token_2022, &close_only_2022_account, &other),
+            set_close_authority(&token_2022, &close_only_extended_account, &other),
+            set_close_authority(&token, &revoked_close_account, &other),
+            set_authority(
+                &token,
+                &revoked_close_account,
+                None,
+                AuthorityType::CloseAccount,
+                &owner.pubkey(),
+                &[],
+            )
+            .unwrap(),
+            // The owner's own account is only listed under its token accounts.
+            set_close_authority(&token, &other_account, &owner),
+        ],
+        &[&owner, &other],
+    )
+    .await;
 
     let output = scan(
         env,
@@ -440,6 +493,42 @@ pub async fn scans_owner_for_migrations(env: &TestEnv) {
     expected_tokens.sort();
     assert_eq!(tokens, expected_tokens);
 
+    let mut close_authority_tokens = output
+        .token_close_authority
+        .expect("token close authority was scanned")
+        .iter()
+        .map(|item| {
+            (
+                item.token_account.clone(),
+                item.mint.clone(),
+                item.token_program.clone(),
+                item.owner.clone(),
+                item.command.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    close_authority_tokens.sort();
+    let mut expected_close_authority_tokens = [
+        (close_only_account, held_mint, token),
+        (close_only_2022_account, held_2022_mint, token_2022),
+        (close_only_extended_account, held_2022_mint, token_2022),
+    ]
+    .map(|(account, mint, token_program)| {
+        (
+            account.to_string(),
+            mint.to_string(),
+            token_program.to_string(),
+            other.pubkey().to_string(),
+            command(&format!(
+                "token-account {account} --new-authority-signing-pubkey {new_owner} \
+                 --authority-type close"
+            )),
+        )
+    })
+    .to_vec();
+    expected_close_authority_tokens.sort();
+    assert_eq!(close_authority_tokens, expected_close_authority_tokens);
+
     let sol = output.sol.expect("sol was scanned");
     assert_eq!(
         sol.lamports,
@@ -482,6 +571,10 @@ pub async fn scans_owner_for_migrations(env: &TestEnv) {
     );
     assert!(display.contains("Mints (5):"), "{display}");
     assert!(display.contains("Token accounts (6):"), "{display}");
+    assert!(
+        display.contains("Token accounts (close authority) (3):"),
+        "{display}"
+    );
     assert!(!display.contains("Not scanned"), "{display}");
 
     // Each item is listed under its heading, followed by details such as its command.
@@ -533,6 +626,19 @@ pub async fn scans_owner_for_migrations(env: &TestEnv) {
         format!(
             "    Or keep the tokens in place: {}",
             command(&format!("token-account {other_account}"))
+        ),
+    );
+
+    assert_eq!(
+        following(&format!(
+            "  {close_only_account}, mint {held_mint}, owned by {}",
+            other.pubkey()
+        )),
+        format!(
+            "    {}",
+            command(&format!(
+                "token-account {close_only_account} --authority-type close"
+            ))
         ),
     );
 
