@@ -7,14 +7,10 @@ use {
     },
     solana_address::Address,
     solana_keypair::Keypair,
-    solana_program_error::ProgramError,
     solana_signature::Signature,
     solana_signer::Signer as _,
     solana_system_interface::instruction::transfer,
-    spl_ed25519_programmatic_signer_interface::{
-        id,
-        instruction::{AuthoritySignature, SchemeSignature},
-    },
+    spl_ed25519_programmatic_signer_interface::{id, instruction::AuthoritySignature},
     spl_programmatic_signer_core::{error::Error, pda::ProgrammaticSigner},
 };
 
@@ -23,10 +19,9 @@ fn rejects_invalid_ed25519_signature() {
     // Flipping a signature byte fails verification
     ExecuteBuilder::default()
         .mutate_signatures(|_, sigs| {
-            let SchemeSignature::Ed25519(signature) = sigs[0].signature;
-            let mut bytes = *signature.as_array();
+            let mut bytes = *sigs[0].signature.as_array();
             bytes[0] ^= 0xff;
-            sigs[0].signature = SchemeSignature::Ed25519(Signature::from(bytes));
+            sigs[0].signature = Signature::from(bytes);
         })
         .check_err(Error::InvalidSignature)
         .execute();
@@ -35,25 +30,9 @@ fn rejects_invalid_ed25519_signature() {
     let stranger = Keypair::new();
     ExecuteBuilder::default()
         .mutate_signatures(move |message, sigs| {
-            sigs[0].signature =
-                SchemeSignature::Ed25519(stranger.sign_message(&message.serialize()));
+            sigs[0].signature = stranger.sign_message(&message.serialize());
         })
         .check_err(Error::InvalidSignature)
-        .execute();
-}
-
-#[test]
-fn rejects_unknown_signature_scheme_tag() {
-    // `Execute` data starts with its instruction tag, the signature count and the first
-    // signature's account index, followed by that signature's scheme tag
-    const FIRST_SCHEME_TAG: usize = 3;
-
-    ExecuteBuilder::default()
-        .mutate_instruction_data(|data| {
-            assert_eq!(data[FIRST_SCHEME_TAG], 0, "expected the Ed25519 tag");
-            data[FIRST_SCHEME_TAG] = 1;
-        })
-        .check_err(ProgramError::InvalidInstructionData)
         .execute();
 }
 
@@ -75,7 +54,7 @@ fn rejects_forged_identity_key_signature() {
         .mutate_signatures(move |_, sigs| {
             sigs.push(AuthoritySignature {
                 account_index: 1,
-                signature: SchemeSignature::Ed25519(Signature::from(forged)),
+                signature: Signature::from(forged),
             });
         })
         .check_err(Error::InvalidSignature)
