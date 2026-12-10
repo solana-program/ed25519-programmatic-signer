@@ -1,6 +1,6 @@
 use {
     super::{
-        decode::{read_authorization_message, validate_payload_message},
+        decode::read_execution_message,
         simulate::{SimulateOptions, simulate},
         summary::{SummarySigners, confirm_signing, render_signing_summary},
         v1_transaction::{
@@ -19,30 +19,36 @@ use {
     solana_message::{VersionedMessage, v1},
     solana_signature::Signature,
     solana_signer::Signer,
-    spl_ed25519_programmatic_signer_interface::instruction::{AccountIndex, AuthoritySignature},
-    spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_message_executor_interface::instruction::Instruction as ExecutorInstruction,
-    std::{collections::BTreeMap, fmt, str::FromStr},
+    spl_ed25519_programmatic_signer_interface::instruction::{
+        AccountIndex, AuthoritySignature, is_allowed_self_instruction,
+    },
+    spl_programmatic_signer_core::{instruction::Instruction, pda::ProgrammaticSigner},
+    std::{
+        collections::{BTreeMap, BTreeSet},
+        fmt,
+        str::FromStr,
+    },
 };
 
 #[derive(Debug, Args)]
 pub(super) struct SubmitCommand {
-    /// Base64-encoded v1 authorization message returned by `transaction sign`.
+    /// Base64-encoded v1 execution message returned by `transaction sign`.
     #[clap(long)]
-    authorization_message: String,
+    execution_message: String,
 
     /// Authority address and signature returned by `transaction sign`, or made externally over
-    /// its authorization message. Repeat for each PDA authority. A required relay signer may also
+    /// the execution message. Repeat for each PDA authority. A required relay signer may also
     /// approve this way instead of signing the relay transaction.
-    #[clap(long = "signer", value_name = "ADDRESS=SIGNATURE")]
-    signers: Vec<String>,
+    #[clap(long = "signature", value_name = "ADDRESS=SIGNATURE")]
+    signatures: Vec<String>,
 
-    /// Signer source for a signer the executor uses directly or a required relay signer: a
-    /// keypair file, usb:// URL, prompt:// URL, or the ASK keyword. Repeat for each signer. Each
-    /// signs the relay transaction after a signing summary. This forwards the signer privilege of
-    /// a signer the executor uses, and approves the submission for a required relay signer.
-    /// The fee payer is always a relay transaction signer. With --sign-only, forwarded signers
-    /// that are not passed are reported as absent.
+    /// Signer source for a forwarded signer or a required relay signer: a keypair file, usb://
+    /// URL, prompt:// URL, or the ASK keyword (or an address with --sign-only, --dry-run, or a
+    /// matching --relay-signature). Repeat for each signer. Each signs the relay transaction
+    /// after a signing summary. The fee payer is always a relay transaction signer. Pass a PDA
+    /// authority that also signs payload instructions here (as a signer or address) so its
+    /// signature is forwarded. With --sign-only, other forwarded signers that are not passed are
+    /// reported as absent.
     #[clap(long, value_parser = keypair_source_parser())]
     relay_signer: Vec<SignerSource>,
 
@@ -54,7 +60,7 @@ pub(super) struct SubmitCommand {
     relay_signature: Vec<String>,
 
     /// System Program nonce account to use as the relay transaction's durable nonce, in place of
-    /// a recent blockhash. The relay transaction advances it first. This is separate from the SPL
+    /// a recent blockhash. The relay transaction advances it first. This is separate from the
     /// nonce account protecting the execution message.
     #[clap(long, value_name = "ADDRESS")]
     durable_nonce: Option<Address>,
@@ -95,9 +101,9 @@ pub(super) struct SubmitCommand {
 
     /// Simulate the relay transaction without signing or submitting it, and print its compute
     /// units, fee and balance changes. Use it to check the relay transaction before collecting
-    /// relay signatures. Authority signatures are still required, since Submit checks them, but
-    /// signatures on the relay transaction are not verified, so relay signers may be omitted and
-    /// the fee payer and durable nonce authority may be given as an address. Without
+    /// relay signatures. Authority signatures are still required, since the program checks them,
+    /// but signatures on the relay transaction are not verified, so relay signers may be omitted
+    /// and the fee payer and durable nonce authority may be given as an address. Without
     /// --durable-nonce, simulates against the latest blockhash. Simulates the relay transaction
     /// this command would send, so without --relay-signature its limits are sized from a
     /// simulation first.
@@ -109,7 +115,7 @@ pub(super) struct SubmitCommand {
     #[clap(long, requires = "dry-run")]
     verbose: bool,
 
-    /// Hide the signing summary shown when the authorization message has forwarded signers, or
+    /// Hide the signing summary shown when the execution message has forwarded signers, or
     /// required relay signers that sign the relay transaction.
     /// Confirmation prompts and errors are still shown.
     #[clap(long)]
@@ -126,16 +132,15 @@ pub(super) async fn run(
     client: &Client,
     output: OutputFormat,
 ) -> Result<String> {
-    let authorization_message = read_authorization_message(&command.authorization_message)?;
+    let execution_message = read_execution_message(&command.execution_message)?;
     let budget = command.compute_budget;
-    let execute = ExecuteAccounts::try_new(&authorization_message)?;
-    let required_signers = authorization_message.account_keys
-        [..usize::from(authorization_message.header.num_required_signatures)]
-        .to_vec();
+    let execute = ExecuteAccounts::try_new(&execution_message)?;
+    let required_signers = &execution_message.account_keys
+        [..usize::from(execution_message.header.num_required_signatures)];
     let authority_signatures = verify_authority_signatures(
-        &command.signers,
-        &authorization_message,
-        &required_signers,
+        &command.signatures,
+        &execution_message,
+        required_signers,
         &execute,
     )?;
     let relay_signatures = command
@@ -144,21 +149,18 @@ pub(super) async fn run(
         .map(|entry| parse_signature_entry(entry, "relay signature"))
         .collect::<Result<BTreeMap<_, _>>>()?;
 
-    // The fee payer and durable nonce authority may be given as an address with --sign-only or
-    // --dry-run, or with a --relay-signature for it. They load as null signers, whose signatures
-    // another run provides. Relay signatures are not loaded as presigners, because
-    // `signer_from_source_with_config` looks those up in the `--signer` arg, which holds
-    // authorization message signatures here.
+    // The fee payer, durable nonce authority, and relay signers may be given as an address with
+    // --sign-only, --dry-run, or a matching --relay-signature, loading as null signers.
     let allow_null_signer = |source: &SignerSource| {
         command.sign_only
             || command.dry_run
             || matches!(&source.kind, SignerSourceKind::Pubkey(address)
                 if relay_signatures.contains_key(address))
     };
-    let mut relay_signers = Vec::new();
+    let mut local_signers = Vec::new();
     let fee_payer_source = client.fee_payer_source()?;
     let fee_payer_address = load_relay_signer(
-        &mut relay_signers,
+        &mut local_signers,
         client,
         &fee_payer_source,
         "fee payer",
@@ -168,7 +170,7 @@ pub(super) async fn run(
         Some(address) => {
             let authority = match &command.durable_nonce_authority {
                 Some(source) => load_relay_signer(
-                    &mut relay_signers,
+                    &mut local_signers,
                     client,
                     source,
                     "durable nonce authority",
@@ -180,79 +182,106 @@ pub(super) async fn run(
         }
         None => None,
     };
+    let mut relay_signer_args = BTreeSet::new();
     for source in &command.relay_signer {
-        let signer = client.load_signer(source, "relay signer", false)?;
+        // An address naming the fee payer or durable nonce authority reuses its loaded signer.
+        let allow_null = allow_null_signer(source)
+            || matches!(&source.kind, SignerSourceKind::Pubkey(address)
+                if local_signers.iter().any(|(existing, _)| existing == address));
+        let signer = client.load_signer(source, "relay signer", allow_null)?;
         let address = signer.try_pubkey()?;
-        // Relay signers only sign for accounts the executor uses directly, and for required relay
-        // signers. Authorities sign through `transaction sign`.
+        // Only forwarded and required relay signers sign the relay transaction.
         ensure!(
             required_signers.contains(&address)
-                && (execute.is_executor_signer(&address)
-                    || execute.is_required_relay_signer(&address)),
-            "{address} is not a forwarded or required relay signer on the authorization message{}",
+                && execute.relay_role(&address) != RelayRole::NoRelay,
+            "{address} is not a forwarded or required relay signer on the execution message{}",
             if execute.is_pda_authority(&address) {
                 ", PDA authorities sign with `transaction sign`"
+            } else if execute.is_promoted_pda(&address) {
+                ", programmatic signers (PDAs) are promoted by their authority's signature"
             } else {
                 ""
             }
         );
-        add_relay_signer(&mut relay_signers, address, signer);
+        ensure!(
+            !(execute.relay_role(&address) == RelayRole::RequiredRelay
+                && authority_signatures.contains_key(&address)),
+            "{address} already approved the execution message via --signature. Omit --relay-signer"
+        );
+        relay_signer_args.insert(address);
+        if !matches!(source.kind, SignerSourceKind::Pubkey(_)) {
+            add_relay_signer(&mut local_signers, address, signer);
+        }
     }
-    for (address, _) in &relay_signers {
+    for (address, _) in &local_signers {
         ensure!(
             !relay_signatures.contains_key(address),
             "{address} has both a local signer and a --relay-signature"
         );
     }
-    // Relay signers on the authorization message have their signer privilege forwarded to the
-    // executor, so they review it like `transaction sign`. A fee payer or durable nonce authority
-    // that is not on the authorization message only signs for the relay transaction.
-    let (authorization_signers, relay_only_signers): (Vec<_>, Vec<_>) = relay_signers
-        .into_iter()
-        .partition(|(address, _)| required_signers.contains(address));
-    let is_relay = |address: &Address| {
-        authorization_signers
-            .iter()
-            .any(|(relay, _)| relay == address)
+
+    let has_local_signer =
+        |address: &Address| local_signers.iter().any(|(signer, _)| signer == address);
+    let is_fee_payer_or_durable_nonce_authority = |address: &Address| {
+        address == &fee_payer_address
+            || durable_nonce.is_some_and(|(_, authority)| address == &authority)
+    };
+    for address in relay_signatures.keys() {
+        ensure!(
+            is_fee_payer_or_durable_nonce_authority(address)
+                || !(execute.relay_role(address) == RelayRole::RequiredRelay
+                    && authority_signatures.contains_key(address)),
+            "{address} already approved the execution message via --signature. Omit \
+             --relay-signature"
+        );
+    }
+    let is_forwarded = |address: &Address| match execute.relay_role(address) {
+        RelayRole::Forwarded => true,
+        // A fee payer's --relay-signature is always present, so it does not opt in.
+        RelayRole::ForwardedIfPassed => {
+            relay_signer_args.contains(address)
+                || (relay_signatures.contains_key(address)
+                    && !is_fee_payer_or_durable_nonce_authority(address))
+        }
+        RelayRole::RequiredRelay | RelayRole::NoRelay => false,
     };
 
-    // Authorities sign the authorization message with `transaction sign`. Signers the executor
-    // uses directly sign the relay transaction instead, which is how the executor gets their
-    // signer privilege. One address can be both. A required relay signer, which is neither, signs
-    // either one. A relay signer may sign in a separate --sign-only run, a --sign-only run
-    // reports the relay signers it does not have as absent, and a --dry-run run does not need
-    // them.
-    let signs_relay = |address: &Address| {
-        is_relay(address)
+    // Signers passed by address are checked by the run that has their signature.
+    let relay_signature_ok = |address: &Address| {
+        has_local_signer(address)
             || relay_signatures.contains_key(address)
             || command.sign_only
             || command.dry_run
     };
-    for address in &required_signers {
-        let is_pda_authority = execute.is_pda_authority(address);
-        let is_forwarded = execute.is_executor_signer(address);
+    for address in required_signers {
         ensure!(
-            !execute.is_required_relay_signer(address)
-                || authority_signatures.contains_key(address)
-                || signs_relay(address),
-            "{address} is a required relay signer and must sign the relay transaction or the \
-             authorization message; pass it with --relay-signer, --relay-signature, or --signer"
-        );
-        ensure!(
-            !is_pda_authority || authority_signatures.contains_key(address),
+            !execute.is_pda_authority(address) || authority_signatures.contains_key(address),
             "missing signature for authority {address}, authorities sign with `transaction sign`{}",
             if command.dry_run {
-                ". A dry run still needs authority signatures, since Submit checks them on-chain. \
-                 To check the execution message before it is signed, use `transaction simulate`"
+                ". A dry run still needs authority signatures, since the program checks them \
+                 on-chain. To check the message before it is signed, use `transaction simulate`"
             } else {
                 ""
             }
         );
-        ensure!(
-            !is_forwarded || signs_relay(address),
-            "{address} is a forwarded signer and must sign the relay transaction; pass it with \
-             --relay-signer or --relay-signature"
-        );
+        match execute.relay_role(address) {
+            RelayRole::RequiredRelay if !authority_signatures.contains_key(address) => {
+                ensure!(
+                    relay_signature_ok(address),
+                    "{address} is a required relay signer and must sign the relay transaction or \
+                     the execution message. Pass it with --relay-signer, --relay-signature, or \
+                     --signature"
+                );
+            }
+            RelayRole::Forwarded => {
+                ensure!(
+                    relay_signature_ok(address),
+                    "{address} is a forwarded signer and must sign the relay transaction; pass it \
+                     with --relay-signer or --relay-signature"
+                );
+            }
+            RelayRole::RequiredRelay | RelayRole::ForwardedIfPassed | RelayRole::NoRelay => {}
+        }
     }
 
     // Check the live nonces before asking relay signers to sign. A --sign-only run makes no RPC
@@ -273,8 +302,7 @@ pub(super) async fn run(
         }
     };
 
-    // Forwarded signers without an authority signature approve through their relay transaction
-    // signature instead, which Submit accepts in place of an authorization message signature.
+    // Execute checks these authority signatures on-chain.
     let signatures = required_signers
         .iter()
         .enumerate()
@@ -288,29 +316,36 @@ pub(super) async fn run(
         })
         .collect();
 
-    // Forwarded signers need to sign the relay transaction, and so do required relay signers
-    // without an authorization message signature.
+    // Required relay signers without a --signature approve by signing the relay transaction.
     let required_relay_signers = required_signers
         .iter()
-        .filter(|address| execute.is_required_relay_signer(address))
-        .copied()
-        .collect::<Vec<_>>();
-    let relay_signing_required_signers = required_relay_signers
-        .iter()
-        .filter(|address| !authority_signatures.contains_key(address))
-        .copied()
-        .collect::<Vec<_>>();
-    let submit_signers = required_signers
-        .iter()
         .filter(|address| {
-            execute.is_executor_signer(address) || relay_signing_required_signers.contains(address)
+            execute.relay_role(address) == RelayRole::RequiredRelay
+                && !authority_signatures.contains_key(address)
         })
         .copied()
         .collect::<Vec<_>>();
+    let forwarded_signers = required_signers
+        .iter()
+        .filter(|address| is_forwarded(address))
+        .copied()
+        .collect::<Vec<_>>();
+    let relay_signers = required_signers
+        .iter()
+        .filter(|address| {
+            forwarded_signers.contains(address) || required_relay_signers.contains(address)
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    // Local relay signers review the execution message before signing like `transaction sign`.
+    let (local_relay_signers, other_local_signers): (Vec<_>, Vec<_>) = local_signers
+        .into_iter()
+        .partition(|(address, _)| relay_signers.contains(address));
+
     let message = relay_message(
-        &authorization_message,
+        &execution_message,
         signatures,
-        &submit_signers,
+        &relay_signers,
         &fee_payer_address,
         durable_nonce,
         blockhash,
@@ -344,7 +379,7 @@ pub(super) async fn run(
         .collect::<Result<Vec<_>>>()?;
 
     // Nothing is signed, so there is no signing summary. The simulation does not verify relay
-    // transaction signatures
+    // transaction signatures.
     if command.dry_run {
         let pda_authorities = required_signers
             .iter()
@@ -367,17 +402,12 @@ pub(super) async fn run(
         );
     }
 
-    // Forwarded signers give the executor their signer privilege, and required relay signers
+    // Forwarded signers give the payload their signer privilege, and required relay signers
     // approve the submission by signing the relay transaction, so show the signing summary for
-    // them
-    let forwarded_signers = required_signers
-        .iter()
-        .filter(|address| execute.is_executor_signer(address))
-        .copied()
-        .collect::<Vec<_>>();
-    if !forwarded_signers.is_empty() || !relay_signing_required_signers.is_empty() {
+    // them.
+    if !forwarded_signers.is_empty() || !required_relay_signers.is_empty() {
         if !command.quiet {
-            // An authority the executor also uses directly is in both lists.
+            // An authority that is also forwarded appears in both lists.
             let pda_authorities = required_signers
                 .iter()
                 .filter(|address| execute.is_pda_authority(address))
@@ -386,7 +416,7 @@ pub(super) async fn run(
             eprintln!(
                 "{}",
                 render_signing_summary(
-                    &authorization_message,
+                    &execution_message,
                     &execute.nonce_account,
                     &execute.nonce_authority,
                     &SummarySigners {
@@ -403,20 +433,24 @@ pub(super) async fn run(
                 )?
             );
         }
-        confirm_signing(&authorization_signers, command.yes)?;
+        confirm_signing(&local_relay_signers, command.yes)?;
     }
 
-    let relay_signers = authorization_signers
+    let local_signers = local_relay_signers
         .iter()
         .map(|(_, signer)| signer.as_ref())
-        .chain(relay_only_signers.iter().map(|(_, signer)| signer.as_ref()))
+        .chain(
+            other_local_signers
+                .iter()
+                .map(|(_, signer)| signer.as_ref()),
+        )
         .collect::<Vec<_>>();
 
     // Fill the slots of signers that signed in a separate run.
     for (index, signature) in relay_signatures {
         transaction.signatures[index] = signature;
     }
-    try_partial_sign(&mut transaction, &relay_signers, &message_data)
+    try_partial_sign(&mut transaction, &local_signers, &message_data)
         .context("failed to sign relay transaction")?;
     if command.sign_only {
         // Signers given as an address stay absent for another run to provide.
@@ -449,12 +483,12 @@ pub(super) async fn run(
     output.render(&SubmitOutput { signature })
 }
 
-/// Append to `error` how to invalidate the authorization message, which stays valid until its
-/// nonce account advances. The error is flattened so the hint prints after its causes.
+/// Append to `error` how to invalidate the execution message, which stays valid until its nonce
+/// account advances. The error is flattened so the hint prints after its causes.
 fn with_invalidation_hint(error: &anyhow::Error, nonce_account: &Address) -> anyhow::Error {
     anyhow::anyhow!(
-        "{error:?}\n\nIf the relay transaction did not land, the authorization message can still \
-         be submitted until nonce account {nonce_account} advances. To invalidate it, run `nonce \
+        "{error:?}\n\nIf the relay transaction did not land, the execution message can still be \
+         submitted until nonce account {nonce_account} advances. To invalidate it, run `nonce \
          advance {nonce_account}` with its nonce authority."
     )
 }
@@ -470,6 +504,10 @@ fn load_relay_signer(
 ) -> Result<Address> {
     let signer = client.load_signer(source, name, allow_null_signer)?;
     let address = signer.try_pubkey()?;
+    ensure!(
+        address.is_on_curve(),
+        "{name} {address} is off-curve and cannot produce Ed25519 signatures"
+    );
     // A null signer has nothing to sign with, so only its address is needed.
     if !matches!(source.kind, SignerSourceKind::Pubkey(_)) {
         add_relay_signer(relay_signers, address, signer);
@@ -491,19 +529,19 @@ fn add_relay_signer(
     }
 }
 
-/// Check the SPL nonce account still has the value and authority the execution message uses.
+/// Check the nonce account still has the value and authority the execution message uses.
 async fn check_execution_nonce(client: &Client, execute: &ExecuteAccounts) -> Result<()> {
     let nonce = client.nonce_account(&execute.nonce_account).await?.state;
     ensure!(
         nonce.nonce == execute.expected_nonce,
-        "authorization message uses nonce value {}, but nonce account {} currently has {}",
+        "execution message uses nonce value {}, but nonce account {} currently has {}",
         execute.expected_nonce,
         execute.nonce_account,
         nonce.nonce
     );
     ensure!(
         nonce.authority == execute.nonce_authority,
-        "authorization message uses nonce authority {}, but nonce account {} has authority {}",
+        "execution message uses nonce authority {}, but nonce account {} has authority {}",
         execute.nonce_authority,
         execute.nonce_account,
         nonce.authority
@@ -542,95 +580,147 @@ async fn check_durable_nonce(
     Ok(value)
 }
 
-/// The accounts of an authorization message's single `Execute` instruction.
+/// How an execution message signer takes part in the relay transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelayRole {
+    /// Must sign the relay transaction so its signer privilege is forwarded.
+    Forwarded,
+    /// A PDA authority a payload instruction also uses. Forwarded only when passed to
+    /// --relay-signer.
+    ForwardedIfPassed,
+    /// Used by no instruction. Approves by signing either message.
+    RequiredRelay,
+    /// Never signs the relay transaction.
+    NoRelay,
+}
+
+/// Nonce details and signer roles extracted from a v1 execution message.
 struct ExecuteAccounts {
     nonce_authority: Address,
     nonce_account: Address,
     expected_nonce: Hash,
-    execution_message: v1::Message,
+    promoted_pdas: BTreeSet<Address>,
+    pda_authorities: BTreeSet<Address>,
+    payload_accounts: BTreeSet<Address>,
 }
 
 impl ExecuteAccounts {
     fn try_new(message: &v1::Message) -> Result<Self> {
-        let account_keys = &message.account_keys;
-        let [instruction] = message.instructions.as_slice() else {
-            bail!("expected an Executor Execute instruction");
+        let [consume_ix, payload_ixs @ ..] = message.instructions.as_slice() else {
+            bail!("expected ConsumeNonce as the first instruction in the execution message");
         };
         ensure!(
-            account_keys.get(usize::from(instruction.program_id_index))
-                == Some(&spl_message_executor_interface::id()),
-            "expected an Executor Execute instruction"
+            message
+                .account_keys
+                .get(usize::from(consume_ix.program_id_index))
+                == Some(&spl_ed25519_programmatic_signer_interface::id())
+                && matches!(
+                    Instruction::<()>::try_from_bytes(&consume_ix.data),
+                    Ok(Instruction::ConsumeNonce)
+                ),
+            "expected ConsumeNonce as the first instruction in the execution message"
         );
-        let ExecutorInstruction::Execute(execution_message) =
-            ExecutorInstruction::try_from_bytes(&instruction.data)
-                .context("invalid Execute instruction")?;
-        let execution_message = validate_payload_message(execution_message)?;
+        let [nonce_authority_idx, nonce_account_idx] = consume_ix.accounts.as_slice() else {
+            bail!("expected nonce authority and nonce account in ConsumeNonce instruction");
+        };
+        let nonce_authority_index = usize::from(*nonce_authority_idx);
+        let nonce_account_index = usize::from(*nonce_account_idx);
+        ensure!(
+            message.is_signer(nonce_authority_index),
+            "ConsumeNonce nonce authority must be a signer"
+        );
+        ensure!(
+            message.is_maybe_writable_with_reserved_addresses(
+                nonce_account_index,
+                None::<&BTreeSet<_>>,
+            ),
+            "ConsumeNonce nonce account must be writable"
+        );
+        for ix in payload_ixs {
+            if message.account_keys[usize::from(ix.program_id_index)]
+                == spl_ed25519_programmatic_signer_interface::id()
+                && !is_allowed_self_instruction(&ix.data)
+            {
+                bail!(
+                    "execution message invokes a disallowed or invalid instruction on the \
+                     programmatic signer program (only nonce initialization, withdrawal, and \
+                     close are allowed)"
+                );
+            }
+        }
 
-        // Infallible: read_authorization_message sanitized the message, which checks every
-        // instruction account index is within the account keys.
-        let accounts = instruction
-            .accounts
-            .iter()
-            .map(|index| account_keys[usize::from(*index)])
-            .collect::<Vec<_>>();
-        let [
-            nonce_authority,
-            nonce_account,
-            nonce_program,
-            transition_signer,
-            ..,
-        ] = accounts.as_slice()
-        else {
-            bail!(
-                "expected the nonce authority, nonce account, SPL Nonce program, and transition \
-                 signer in Execute accounts"
+        let required_signers =
+            &message.account_keys[..usize::from(message.header.num_required_signatures)];
+        let required_set = required_signers.iter().copied().collect::<BTreeSet<_>>();
+        let mut promoted_pdas = BTreeSet::new();
+        let mut pda_authorities = BTreeSet::new();
+        for &signer in required_signers {
+            // Only on-curve keys can produce Ed25519 signatures to promote a derived PDA.
+            if !signer.is_on_curve() {
+                continue;
+            }
+            let pda = ProgrammaticSigner::derive_address(
+                &spl_ed25519_programmatic_signer_interface::id(),
+                &signer,
             );
-        };
-        ensure!(
-            nonce_program == &spl_nonce_interface::ID,
-            "invalid SPL Nonce program in Execute accounts"
-        );
-        ensure!(
-            transition_signer == &spl_message_executor_interface::pda::TransitionSigner::ADDRESS,
-            "invalid transition signer in Execute accounts"
-        );
+            if required_set.contains(&pda) {
+                promoted_pdas.insert(pda);
+                pda_authorities.insert(signer);
+            }
+        }
+        for &signer in required_signers {
+            ensure!(
+                signer.is_on_curve() || promoted_pdas.contains(&signer),
+                "{signer} is an off-curve signer on the execution message without a matching \
+                 authority"
+            );
+        }
+        let payload_accounts = payload_ixs
+            .iter()
+            .flat_map(|ix| ix.accounts.iter())
+            .map(|&index| message.account_keys[usize::from(index)])
+            .collect();
+
         Ok(Self {
-            nonce_authority: *nonce_authority,
-            nonce_account: *nonce_account,
-            expected_nonce: execution_message.lifetime_specifier,
-            execution_message,
+            nonce_account: message.account_keys[nonce_account_index],
+            nonce_authority: message.account_keys[nonce_authority_index],
+            expected_nonce: message.lifetime_specifier,
+            promoted_pdas,
+            pda_authorities,
+            payload_accounts,
         })
     }
 
-    /// The executor uses the signer's derived PDA as a signer, which Submit promotes. A PDA in
-    /// any other role needs no authorization, matching `transaction sign`.
+    fn is_promoted_pda(&self, address: &Address) -> bool {
+        self.promoted_pdas.contains(address)
+    }
+
     fn is_pda_authority(&self, signer: &Address) -> bool {
-        let pda = ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), signer);
-        self.is_executor_signer(&pda)
+        self.pda_authorities.contains(signer)
     }
 
-    /// A signer on the authorization message that is neither a PDA authority nor a signer the
-    /// executor uses, added by `transaction sign --required-relay-signer`. Submit only checks it
-    /// approved, with an authorization message signature or a relay transaction signature.
-    fn is_required_relay_signer(&self, signer: &Address) -> bool {
-        !self.is_pda_authority(signer) && !self.is_executor_signer(signer)
-    }
-
-    /// Whether the executor uses the address as the nonce authority or an execution message
-    /// signer.
-    fn is_executor_signer(&self, address: &Address) -> bool {
-        address == &self.nonce_authority
-            || self
-                .execution_message
-                .account_keys
-                .iter()
-                .position(|key| key == address)
-                .is_some_and(|index| self.execution_message.is_signer(index))
+    fn relay_role(&self, address: &Address) -> RelayRole {
+        let in_payload = self.payload_accounts.contains(address);
+        if self.is_promoted_pda(address) {
+            RelayRole::NoRelay
+        } else if address == &self.nonce_authority {
+            RelayRole::Forwarded
+        } else if self.is_pda_authority(address) {
+            if in_payload {
+                RelayRole::ForwardedIfPassed
+            } else {
+                RelayRole::NoRelay
+            }
+        } else if in_payload {
+            RelayRole::Forwarded
+        } else {
+            RelayRole::RequiredRelay
+        }
     }
 }
 
-/// Verify each `ADDRESS=SIGNATURE` pair from `transaction sign` against the message and its
-/// PDA authorities and required relay signers.
+/// Verify each `ADDRESS=SIGNATURE` pair from `transaction sign` against the execution message and
+/// its PDA authorities and required relay signers.
 fn verify_authority_signatures(
     entries: &[String],
     message: &v1::Message,
@@ -643,12 +733,18 @@ fn verify_authority_signatures(
         let (address, signature) = parse_signature_entry(entry, "authority")?;
         ensure!(
             required_signers.contains(&address),
-            "{address} is not a signer on the authorization message"
+            "{address} is not a signer on the execution message"
         );
         ensure!(
-            execute.is_pda_authority(&address) || execute.is_required_relay_signer(&address),
-            "{address} is not a PDA authority or required relay signer on the authorization \
-             message; pass it with --relay-signer"
+            !execute.is_promoted_pda(&address),
+            "{address} is a programmatic signer (PDA), not an authority. Pass its authority's \
+             signature instead"
+        );
+        ensure!(
+            execute.is_pda_authority(&address)
+                || execute.relay_role(&address) == RelayRole::RequiredRelay,
+            "{address} is not a PDA authority or required relay signer on the execution message. \
+             Pass it with --relay-signer"
         );
         ensure!(
             signature.verify(address.as_ref(), &message_bytes),

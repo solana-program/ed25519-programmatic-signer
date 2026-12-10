@@ -54,7 +54,7 @@ pub fn assert_signers(
 
 #[derive(Deserialize)]
 struct SignOutput {
-    authorization_message: String,
+    execution_message: String,
     signatures: Vec<SignatureEntry>,
 }
 
@@ -206,9 +206,9 @@ pub async fn execute_as_new_owner(
     run_psigner(&signed.submit_args(env, &args));
 }
 
-/// An authorization message and its authority signatures, ready for `transaction submit`.
+/// An execution message and its authority signatures, ready for `transaction submit`.
 pub struct SignedMigration {
-    authorization_message: String,
+    execution_message: String,
     signatures: Vec<String>,
 }
 
@@ -220,19 +220,19 @@ impl SignedMigration {
             &env.config_file_path,
             "transaction",
             "submit",
-            "--authorization-message",
-            &self.authorization_message,
+            "--execution-message",
+            &self.execution_message,
         ];
         for signature in &self.signatures {
-            args.extend(["--signer", signature]);
+            args.extend(["--signature", signature]);
         }
         args.extend_from_slice(extra);
         args
     }
 }
 
-/// Sign an execution message with the new authority, whose programmatic signer is the nonce
-/// authority, and any other authorities whose programmatic signers the migration needs.
+/// Sign a v1 message with the new authority, whose programmatic signer is the nonce authority,
+/// and any other authorities whose programmatic signers the migration needs.
 pub async fn sign_as_new_owner(
     env: &TestEnv,
     message: &str,
@@ -261,7 +261,7 @@ pub async fn sign_as_new_owner(
         "json",
         "transaction",
         "sign",
-        "--execution-message",
+        "--message",
         message,
         "--nonce-account",
         &nonce_account_arg,
@@ -283,7 +283,7 @@ pub async fn sign_as_new_owner(
     let sign: SignOutput = serde_json::from_slice(&run_psigner(&args).stdout).unwrap();
     assert_eq!(sign.signatures.len(), authorities.len());
     SignedMigration {
-        authorization_message: sign.authorization_message,
+        execution_message: sign.execution_message,
         signatures: sign
             .signatures
             .iter()

@@ -4,9 +4,7 @@ use {
     solana_instruction::{AccountMeta, Instruction},
     solana_message::{VersionedMessage, v1},
     solana_signer::Signer,
-    spl_programmatic_signer_core::{
-        message::execution_message as build_execution_message, pda::ProgrammaticSigner,
-    },
+    spl_programmatic_signer_core::{message::execution_message, pda::ProgrammaticSigner},
     std::collections::BTreeSet,
 };
 
@@ -15,7 +13,7 @@ pub fn programmatic_signer(authority: &Address) -> Address {
 }
 
 /// Build the v1 execution message the way `transaction sign` does.
-pub fn build_authorization_message(
+pub fn build_execution_message(
     message: &v1::Message,
     nonce_account: &Address,
     nonce_authority: &Address,
@@ -88,7 +86,7 @@ pub fn build_execution_message_with_relay_signers(
         })
         .collect::<Vec<_>>();
     VersionedMessage::V1(
-        build_execution_message(
+        execution_message(
             &spl_ed25519_programmatic_signer_interface::id(),
             nonce_account,
             nonce_authority,

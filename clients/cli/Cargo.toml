@@ -44,7 +44,6 @@ solana-program-pack = { workspace = true }
 solana-remote-wallet = { workspace = true, features = ["agave-unstable-api"] }
 solana-rpc-client = { workspace = true, features = ["agave-unstable-api"] }
 solana-rpc-client-types = { workspace = true, features = ["agave-unstable-api"] }
-solana-sanitize = { workspace = true }
 solana-sdk-ids = { workspace = true }
 solana-sha256-hasher = { workspace = true }
 solana-signature = { workspace = true, features = ["verify"] }
@@ -56,10 +55,7 @@ solana-transaction-status = { workspace = true, features = ["agave-unstable-api"
 solana-vote-interface = { workspace = true, features = ["bincode", "wincode"] }
 spl-associated-token-account-interface = { workspace = true }
 spl-ed25519-programmatic-signer-interface = { workspace = true, features = ["client"] }
-spl-ed25519-signer-client = { workspace = true }
 spl-memo-interface = { workspace = true }
-spl-message-executor-interface = { workspace = true }
-spl-nonce-interface = { workspace = true }
 spl-programmatic-signer-core = { workspace = true, features = ["client"] }
 spl-token-2022-interface = { workspace = true }
 spl-token-group-interface = { workspace = true }
@@ -71,8 +67,6 @@ wincode = { workspace = true }
 libtest-mimic = { workspace = true }
 solana-rpc = { workspace = true }
 solana-test-validator = { workspace = true, features = ["dev-context-only-utils"] }
-spl-message-executor-client = { workspace = true }
-spl-nonce-client = { workspace = true }
 spl-token-interface = { workspace = true }
 test-case = { workspace = true }
 tempfile = { workspace = true }

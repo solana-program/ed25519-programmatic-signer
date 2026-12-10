@@ -27,7 +27,7 @@ enum TransactionSubcommand {
     /// Simulate a v1 message through the programmatic signer program, without authority
     /// signatures.
     Simulate(simulate::SimulateCommand),
-    /// Collect signatures for an authorization message, then submit it in a relay transaction.
+    /// Collect signatures for an execution message, then submit it in a relay transaction.
     Submit(submit::SubmitCommand),
 }
 
