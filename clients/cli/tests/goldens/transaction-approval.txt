@@ -1,62 +1,18 @@
 === Signing ===
-Authorization message hash: CHwnSR85x1VS1SRvnZmoM7uo8uXpahCGpy7Z1hoX2cN9
-Execution message hash: Gv6pbzG8yyBEBQEARGCaDV7y1qvdAfVG4FCCeWw79t82
+Execution message hash: 5sP4sPRAABoF6xTsA8hdoW9AaAJttLW3RmREwGzxQ2Ab
 PDA promotion authorities:
   AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9 (derived signer: 3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF)
 
 === Replay protection ===
-SPL nonce account address: 8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR
+Nonce account address: 8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR
 Nonce authority: 3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF
 Expected nonce value (execution message's recent blockhash): YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf
-Next nonce value (after this message executes): 7ZFC95SV32trK7bbFEbazgdrjyj4fVtyEYy5S2mBR8eT
+Next nonce value (after this message executes): HQByFhvjM4bpsR3TJnCFNZevUk3mH5ULun8h4EgwB21J
 
-=== Authorization message ===
-Your signatures authorize this Execute call, including its accounts, permissions,
-and the execution message.
+=== Execution message ===
+Your signatures authorize this message, including its accounts, permissions,
+and instructions (instruction 0 consumes the nonce, and the rest run via CPI).
 
-v1 message:
-{
-  "header": {
-    "numRequiredSignatures": 1,
-    "numReadonlySignedAccounts": 0,
-    "numReadonlyUnsignedAccounts": 4
-  },
-  "accountKeys": [
-    "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",
-    "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-    "3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF",
-    "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-    "ExecxgyHYsAXB4c5dZodV1zJZ9hqfsDCYkRDRATrpkFR",
-    "Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91",
-    "EjCSGNbrrM7YJBwR9iqnrb87L1TYHfUtZ5L4gwQjWLFg",
-    "11111111111111111111111111111111"
-  ],
-  "recentBlockhash": "11111111111111111111111111111111",
-  "instructions": [
-    {
-      "programIdIndex": 4,
-      "accounts": [
-        2,
-        1,
-        5,
-        6,
-        2,
-        3,
-        7
-      ],
-      "data": "1bm15vGCmstjf134AARVYmBoKBdVgTo9ixtMzP2JZqcf3b8qGALaXhZaRRYMPmgGA3DG4E11MQDTvDLhWme2RqoWxNv2UjAJHq7CivKZhDBiH5GC5qoT7fCQ3ea6qSfET2zFqjto7FoF257Y9KXBBgnxMURbWREC2Y52gkaZY64CUxwZufTToKBy5hSHqUHpjAcjLjtJPVosnfQYMoN9Nw",
-      "stackHeight": 1
-    }
-  ],
-  "transactionConfig": {
-    "priorityFee": null,
-    "computeUnitLimit": null,
-    "loadedAccountsDataSizeLimit": null,
-    "heapSize": null
-  }
-}
-
-=== Execution message (what the executor program invokes via CPI) ===
 v1 message:
 {
   "accountKeys": [
@@ -67,8 +23,26 @@ v1 message:
       "source": "transaction"
     },
     {
+      "pubkey": "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",
+      "writable": false,
+      "signer": true,
+      "source": "transaction"
+    },
+    {
+      "pubkey": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "writable": true,
+      "signer": false,
+      "source": "transaction"
+    },
+    {
       "pubkey": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
       "writable": true,
+      "signer": false,
+      "source": "transaction"
+    },
+    {
+      "pubkey": "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN",
+      "writable": false,
       "signer": false,
       "source": "transaction"
     },
@@ -81,6 +55,18 @@ v1 message:
   ],
   "recentBlockhash": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
   "instructions": [
+    {
+      "program": "spl-ed25519-programmatic-signer",
+      "programId": "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN",
+      "parsed": {
+        "info": {
+          "authority": "3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF",
+          "nonceAccount": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+        },
+        "type": "consumeNonce"
+      },
+      "stackHeight": 1
+    },
     {
       "program": "system",
       "programId": "11111111111111111111111111111111",
@@ -103,5 +89,5 @@ v1 message:
   }
 }
 
-Signing returns addresses, signatures, forwarded signers, the consumed and next nonce values, message hashes, a timestamp, and the base64 authorization message. Nothing is submitted.
+Signing returns addresses, signatures, forwarded signers, the consumed and next nonce values, the message hash, a timestamp, and the base64 execution message. Nothing is submitted.
 Sign this message for AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9? [y/N]

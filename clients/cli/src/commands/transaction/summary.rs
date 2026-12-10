@@ -8,9 +8,7 @@ use {
     solana_sha256_hasher::hash,
     solana_signature::Signature,
     solana_signer::Signer,
-    solana_transaction_status::{Encodable, UiTransactionEncoding},
-    spl_ed25519_signer_client::ProgrammaticSigner,
-    spl_programmatic_signer_core::state::Nonce,
+    spl_programmatic_signer_core::{pda::ProgrammaticSigner, state::Nonce},
     std::io,
 };
 
@@ -30,21 +28,20 @@ pub(crate) fn next_nonce(nonce_account: &Address, execution_message: &v1::Messag
     )
 }
 
-/// The signers on an authorization message, by role.
+/// The signers on an execution message, by role.
 pub(super) struct SummarySigners<'a> {
     /// Authorities promoting their derived PDA signers.
     pub(super) authorities: &'a [Address],
-    /// Signers the executor uses directly.
+    /// Signers forwarded from the outer relay transaction.
     pub(super) forwarded: &'a [Address],
     /// Signers that only approve the submission.
     pub(super) required_relay: &'a [Address],
 }
 
-/// Describe what signing the authorization message authorizes. `closing` says what happens after
+/// Describe what signing the execution message authorizes. `closing` says what happens after
 /// signing.
 pub(super) fn render_signing_summary(
     execution_message: &v1::Message,
-    authorization_message: &v1::Message,
     nonce_account: &Address,
     nonce_authority: &Address,
     signers: &SummarySigners,
@@ -55,20 +52,25 @@ pub(super) fn render_signing_summary(
     let review_section = review_section(
         execution_message,
         &undecoded_instructions(&encoded_execution_message),
-        signers.authorities,
+        signers,
     );
-    let authorization_json =
-        serde_json::to_string_pretty(&authorization_message.encode(UiTransactionEncoding::Json))?;
-    let signing_keys = signers
-        .authorities
-        .iter()
-        .map(|authority| {
-            let pda =
-                ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), authority);
-            format!("  {authority} (derived signer: {pda})")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let authorities_section = if signers.authorities.is_empty() {
+        String::new()
+    } else {
+        let signing_keys = signers
+            .authorities
+            .iter()
+            .map(|authority| {
+                let pda = ProgrammaticSigner::derive_address(
+                    &spl_ed25519_programmatic_signer_interface::id(),
+                    authority,
+                );
+                format!("  {authority} (derived signer: {pda})")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("PDA promotion authorities:\n{signing_keys}\n")
+    };
     let submission_signers_section = [
         signer_section("Forwarded signers (sign at submission)", signers.forwarded),
         signer_section(
@@ -77,32 +79,30 @@ pub(super) fn render_signing_summary(
         ),
     ]
     .concat();
-    let authorization_message_hash =
-        VersionedMessage::hash_raw_message(&authorization_message.serialize());
+    let signer_sections = if authorities_section.is_empty() {
+        submission_signers_section
+            .trim_start_matches('\n')
+            .to_owned()
+    } else {
+        format!("{authorities_section}{submission_signers_section}")
+    };
     let execution_message_hash = VersionedMessage::hash_raw_message(&execution_message.serialize());
     let expected_nonce = execution_message.lifetime_specifier;
     let next_nonce = next_nonce(nonce_account, execution_message);
     Ok(formatdoc! {"
         === Signing ===
-        Authorization message hash: {authorization_message_hash}
         Execution message hash: {execution_message_hash}
-        PDA promotion authorities:
-        {signing_keys}
-        {submission_signers_section}
+        {signer_sections}
         === Replay protection ===
-        SPL nonce account address: {nonce_account}
+        Nonce account address: {nonce_account}
         Nonce authority: {nonce_authority}
         Expected nonce value (execution message's recent blockhash): {expected_nonce}
         Next nonce value (after this message executes): {next_nonce}
 
-        === Authorization message ===
-        Your signatures authorize this Execute call, including its accounts, permissions,
-        and the execution message.
+        === Execution message ===
+        Your signatures authorize this message, including its accounts, permissions,
+        and instructions (instruction 0 consumes the nonce, and the rest run via CPI).
 
-        v1 message:
-        {authorization_json}
-
-        === Execution message (what the executor program invokes via CPI) ===
         v1 message:
         {execution_json}
         {review_section}
@@ -110,21 +110,25 @@ pub(super) fn render_signing_summary(
     })
 }
 
-/// Instructions the summary cannot decode, with the signers each receives, or nothing when every
-/// instruction is decoded. Placed last so it sits next to the confirmation prompt.
+/// Instructions the summary cannot decode, with the signers each receives via CPI, or nothing when
+/// every instruction is decoded. Placed last so it sits next to the confirmation prompt.
 fn review_section(
     execution_message: &v1::Message,
     undecoded: &[usize],
-    authorities: &[Address],
+    signers: &SummarySigners,
 ) -> String {
     if undecoded.is_empty() {
         return String::new();
     }
-    let derived_signers = authorities
+    let derived_signers = signers
+        .authorities
         .iter()
         .map(|authority| {
             (
-                ProgrammaticSigner::derive_address(&spl_ed25519_signer_client::id(), authority),
+                ProgrammaticSigner::derive_address(
+                    &spl_ed25519_programmatic_signer_interface::id(),
+                    authority,
+                ),
                 authority,
             )
         })
@@ -140,11 +144,18 @@ fn review_section(
                 .accounts
                 .iter()
                 .map(|account| usize::from(*account))
-                .filter(|account| execution_message.is_signer(*account))
+                .filter(|&account| {
+                    if !execution_message.is_signer(account) {
+                        return false;
+                    }
+                    let address = &execution_message.account_keys[account];
+                    derived_signers.iter().any(|(pda, _)| pda == address)
+                        || signers.forwarded.contains(address)
+                })
                 .collect::<Vec<_>>();
             signer_indexes.sort_unstable();
             signer_indexes.dedup();
-            let signers = signer_indexes
+            let cpi_signers = signer_indexes
                 .into_iter()
                 .map(|account| {
                     let address = execution_message.account_keys[account];
@@ -156,16 +167,16 @@ fn review_section(
                     }
                 })
                 .collect::<Vec<_>>();
-            let signers = if signers.is_empty() {
+            let cpi_signers = if cpi_signers.is_empty() {
                 "  No signers".to_owned()
             } else {
-                format!("  Signers it receives:\n{}", signers.join("\n"))
+                format!("  Signers it receives:\n{}", cpi_signers.join("\n"))
             };
             let length = instruction.data.len();
             let bytes = if length == 1 { "byte" } else { "bytes" };
             format!(
                 "Instruction {index}: program {program_id}\n  Data: {length} {bytes} (see \
-                 instructions[{index}] in the execution message above)\n{signers}"
+                 instructions[{index}] in the execution message above)\n{cpi_signers}"
             )
         })
         .collect::<Vec<_>>()
@@ -220,18 +231,18 @@ pub(super) fn confirm_signing(
     Ok(())
 }
 
-/// Sign the authorization message with each signer.
-pub(super) fn sign_authorization_message(
-    authorization_message: &v1::Message,
+/// Sign the execution message with each signer.
+pub(super) fn sign_execution_message(
+    execution_message: &v1::Message,
     signers: &[(Address, Box<dyn Signer>)],
 ) -> Result<Vec<(Address, Signature)>> {
-    let message_bytes = authorization_message.serialize();
+    let message_bytes = execution_message.serialize();
     signers
         .iter()
         .map(|(authority, signer)| {
-            let signature = signer.try_sign_message(&message_bytes).with_context(|| {
-                format!("failed to sign authorization message with {authority}")
-            })?;
+            let signature = signer
+                .try_sign_message(&message_bytes)
+                .with_context(|| format!("failed to sign execution message with {authority}"))?;
             Ok((*authority, signature))
         })
         .collect()

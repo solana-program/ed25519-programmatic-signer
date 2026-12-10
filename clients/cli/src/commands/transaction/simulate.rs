@@ -1,6 +1,6 @@
 use {
     super::{
-        decode::{decompile_instructions, read_execution_message},
+        decode::{decompile_instructions, read_payload_message},
         state_changes::{AccountChange, AuthorityChange, state_changes},
         v1_transaction::{
             ComputeBudget, compile_message, ensure_transaction_size, unsigned_transaction,
@@ -89,7 +89,7 @@ pub(super) async fn run(
     let nonce = client.nonce_account(&command.nonce_account).await?.state;
     let nonce_authority = command.nonce_authority.unwrap_or(nonce.authority);
     let nonce_hash = command.nonce_hash.unwrap_or(nonce.nonce);
-    let message = read_execution_message(&command.message, command.strip_transaction_config)?;
+    let message = read_payload_message(&command.message, command.strip_transaction_config)?;
     ensure!(
         nonce_hash == nonce.nonce,
         "expected nonce value {nonce_hash}, but nonce account {} currently has {}",

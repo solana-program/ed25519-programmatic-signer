@@ -1,4 +1,4 @@
-//! v1 transaction helpers for simulating `Execute` and relaying `Submit`.
+//! v1 transaction helpers for simulating and relaying `Execute`.
 
 use {
     crate::client::{Client, SimulateConfig},
@@ -14,6 +14,8 @@ use {
     solana_signer::Signer,
     solana_system_interface::instruction::advance_nonce_account,
     solana_transaction::versioned::VersionedTransaction,
+    spl_ed25519_programmatic_signer_interface::instruction::{AccountIndex, AuthoritySignature},
+    spl_programmatic_signer_core::instruction::execute,
 };
 
 /// Runtime maximum compute unit limit.
@@ -158,30 +160,35 @@ pub(crate) fn unsigned_transaction(message: v1::Message) -> VersionedTransaction
     }
 }
 
-/// Build the relay transaction message that submits `authorization_message`. `signatures` has one
-/// entry per authorization message signer. `submit_signers` are the authorization message signers
-/// that sign the relay transaction, and have their
-/// `Submit` accounts marked as signers.
+/// Build the relay transaction message that executes `execution_message`. `signatures` carries
+/// indexed offchain authority signatures, and `relay_signers` are the execution message signers
+/// listed in `Execute::relay_signers` (and marked as signers on the relay transaction).
 pub(super) fn relay_message(
-    authorization_message: &v1::Message,
-    signatures: Vec<Option<Signature>>,
-    submit_signers: &[Address],
+    execution_message: &v1::Message,
+    signatures: Vec<AuthoritySignature>,
+    relay_signers: &[Address],
     fee_payer: &Address,
     durable_nonce: Option<(Address, Address)>,
     blockhash: Hash,
     budget: ComputeBudget,
 ) -> Result<v1::Message> {
-    let mut submit = spl_ed25519_signer_client::instruction::submit(
+    let relay_signer_indices = execution_message.account_keys
+        [..usize::from(execution_message.header.num_required_signatures)]
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| relay_signers.contains(key))
+        .map(|(index, _)| AccountIndex::try_from(index).unwrap())
+        .collect();
+    let execute = execute(
+        &spl_ed25519_programmatic_signer_interface::id(),
         signatures,
-        VersionedMessage::V1(authorization_message.clone()),
+        relay_signer_indices,
+        execution_message,
     );
-    for meta in &mut submit.accounts {
-        meta.is_signer |= submit_signers.contains(&meta.pubkey);
-    }
     // A durable nonce transaction must advance its nonce in its first instruction.
     let instructions = match durable_nonce {
-        Some((address, authority)) => vec![advance_nonce_account(&address, &authority), submit],
-        None => vec![submit],
+        Some((address, authority)) => vec![advance_nonce_account(&address, &authority), execute],
+        None => vec![execute],
     };
     compile_message(fee_payer, &instructions, blockhash, budget)
 }

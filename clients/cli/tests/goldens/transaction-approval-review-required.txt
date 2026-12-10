@@ -1,6 +1,5 @@
 === Signing ===
-Authorization message hash: J3jdyS8SeD7MMQFWNCTBJcCvfHhv5B7Ak3A4HiUCMR1k
-Execution message hash: 9TeWS8duhUv4TA6SC23n91mDv5eptWX7jyRrMuxPUk7v
+Execution message hash: CZF8UmJ8gjs5P4PFz98KWKYno45j2yvmcgAEfpVmwhjx
 PDA promotion authorities:
   AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9 (derived signer: 3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF)
 
@@ -8,71 +7,15 @@ Forwarded signers (sign at submission):
   QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF
 
 === Replay protection ===
-SPL nonce account address: 8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR
+Nonce account address: 8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR
 Nonce authority: 3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF
 Expected nonce value (execution message's recent blockhash): YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf
-Next nonce value (after this message executes): 9jUdiePYNLg27M1WdPXJBXVsjNZgDaRjpfLmtMbYUkvW
+Next nonce value (after this message executes): 9nARfXFRY6L8MVN32ZwTcgutD2ACxmHQjawc4tbQ2u5b
 
-=== Authorization message ===
-Your signatures authorize this Execute call, including its accounts, permissions,
-and the execution message.
+=== Execution message ===
+Your signatures authorize this message, including its accounts, permissions,
+and instructions (instruction 0 consumes the nonce, and the rest run via CPI).
 
-v1 message:
-{
-  "header": {
-    "numRequiredSignatures": 2,
-    "numReadonlySignedAccounts": 1,
-    "numReadonlyUnsignedAccounts": 6
-  },
-  "accountKeys": [
-    "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
-    "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",
-    "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-    "3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF",
-    "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-    "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
-    "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY",
-    "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
-    "ExecxgyHYsAXB4c5dZodV1zJZ9hqfsDCYkRDRATrpkFR",
-    "Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91",
-    "EjCSGNbrrM7YJBwR9iqnrb87L1TYHfUtZ5L4gwQjWLFg",
-    "11111111111111111111111111111111",
-    "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx",
-    "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf"
-  ],
-  "recentBlockhash": "11111111111111111111111111111111",
-  "instructions": [
-    {
-      "programIdIndex": 8,
-      "accounts": [
-        3,
-        2,
-        9,
-        10,
-        3,
-        0,
-        4,
-        5,
-        6,
-        7,
-        11,
-        9,
-        12,
-        13
-      ],
-      "data": "186HENP5LCtbrbQRQMovFhXkgN5qSUXT7Px4Ryk8f9VZP5nXor7nhpC7bgEf4qfPa48yuGXdE5kVGBiAKAGwzdX3owRcGHEL1ZicTsNoMeCWDPgmYcST4evCh1uhKDvpvAqUQqo8jenfmbrH8hqNsBt2LZfNv5htpYHJBDkvsE3Xom6V6SwzpUub8DzNtTVHYHioRhXHa9RGQQkzTawGxCXNPCYQKYtcLZAQhTnu53AneS1Bap1cxC3QmLLpz374P4MTYjJtcQXjCApRnBayy7PNhdrizyN3c3vfMka6izbSD4ofwd8947DwydZLqZvMnqJc6iVjPYpcxcf4GQJhs7t7CXqdumpta9iwohJHLvZSbgcbxbfoneEm26kcQnS6AqUu4htzei6GeTST9d7u4cWnMiG7AyosWUiJHpJSrhhAzPHNP2jGFU6JfoTgo5k91V4HHvjutgPnuLtekfK6nRMQRpzckWiREkKmhth9VwozXvP5ch6uvrGxur8o3PhJcY1ivHW4HK69B4Wb9g3EGEsjdFiSC1CWywFRLKqMBFEG37a6fewu",
-      "stackHeight": 1
-    }
-  ],
-  "transactionConfig": {
-    "priorityFee": null,
-    "computeUnitLimit": null,
-    "loadedAccountsDataSizeLimit": null,
-    "heapSize": null
-  }
-}
-
-=== Execution message (what the executor program invokes via CPI) ===
 v1 message:
 {
   "accountKeys": [
@@ -86,6 +29,18 @@ v1 message:
       "pubkey": "QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF",
       "writable": false,
       "signer": true,
+      "source": "transaction"
+    },
+    {
+      "pubkey": "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9",
+      "writable": false,
+      "signer": true,
+      "source": "transaction"
+    },
+    {
+      "pubkey": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
+      "writable": true,
+      "signer": false,
       "source": "transaction"
     },
     {
@@ -113,13 +68,13 @@ v1 message:
       "source": "transaction"
     },
     {
-      "pubkey": "11111111111111111111111111111111",
+      "pubkey": "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN",
       "writable": false,
       "signer": false,
       "source": "transaction"
     },
     {
-      "pubkey": "Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91",
+      "pubkey": "11111111111111111111111111111111",
       "writable": false,
       "signer": false,
       "source": "transaction"
@@ -140,6 +95,18 @@ v1 message:
   "recentBlockhash": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
   "instructions": [
     {
+      "program": "spl-ed25519-programmatic-signer",
+      "programId": "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN",
+      "parsed": {
+        "info": {
+          "authority": "3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF",
+          "nonceAccount": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR"
+        },
+        "type": "consumeNonce"
+      },
+      "stackHeight": 1
+    },
+    {
       "program": "system",
       "programId": "11111111111111111111111111111111",
       "parsed": {
@@ -153,8 +120,8 @@ v1 message:
       "stackHeight": 1
     },
     {
-      "program": "spl-nonce",
-      "programId": "Nonce8z7LeGkpQ2bCXtSLdZqREMbuDHGhmf4ELcUU91",
+      "program": "spl-ed25519-programmatic-signer",
+      "programId": "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN",
       "parsed": {
         "info": {
           "authority": "3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF",
@@ -162,7 +129,7 @@ v1 message:
           "lamports": 5,
           "nonceAccount": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq"
         },
-        "type": "withdraw"
+        "type": "withdrawNonce"
       },
       "stackHeight": 1
     },
@@ -196,13 +163,13 @@ v1 message:
 This CLI cannot decode these execution message instructions. Check each program and its
 instruction data independently before signing. Each signer listed is a signer for that
 program.
-Instruction 2: program US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx
-  Data: 3 bytes (see instructions[2] in the execution message above)
+Instruction 3: program US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx
+  Data: 3 bytes (see instructions[3] in the execution message above)
   Signers it receives:
     3jCYn5zriQtvK6iEkWyDc3M6dkHvmR9XccrZyjJF96tF (PDA of AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9)
     QWmroo4YnnMqYW3cnxWkFdaTxGD3P7vMSzwMHGbUzwF
-Instruction 3: program YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf
-  Data: 1 byte (see instructions[3] in the execution message above)
+Instruction 4: program YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf
+  Data: 1 byte (see instructions[4] in the execution message above)
   No signers
 
-Returns forwarded signers, the consumed and next nonce values, message hashes, a timestamp, and the base64 authorization message for external signers. Nothing is signed or submitted.
+Returns forwarded signers, the consumed and next nonce values, the message hash, a timestamp, and the base64 execution message for external signers. Nothing is signed or submitted.

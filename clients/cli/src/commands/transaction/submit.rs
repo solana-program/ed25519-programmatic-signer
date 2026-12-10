@@ -1,6 +1,6 @@
 use {
     super::{
-        decode::{read_authorization_message, validate_execution_message},
+        decode::{read_authorization_message, validate_payload_message},
         simulate::{SimulateOptions, simulate},
         summary::{SummarySigners, confirm_signing, render_signing_summary},
         v1_transaction::{
@@ -19,6 +19,7 @@ use {
     solana_message::{VersionedMessage, v1},
     solana_signature::Signature,
     solana_signer::Signer,
+    spl_ed25519_programmatic_signer_interface::instruction::{AccountIndex, AuthoritySignature},
     spl_ed25519_signer_client::ProgrammaticSigner,
     spl_message_executor_interface::instruction::Instruction as ExecutorInstruction,
     std::{collections::BTreeMap, fmt, str::FromStr},
@@ -276,7 +277,15 @@ pub(super) async fn run(
     // signature instead, which Submit accepts in place of an authorization message signature.
     let signatures = required_signers
         .iter()
-        .map(|address| authority_signatures.get(address).copied())
+        .enumerate()
+        .filter_map(|(index, address)| {
+            authority_signatures
+                .get(address)
+                .map(|&signature| AuthoritySignature {
+                    account_index: AccountIndex::try_from(index).unwrap(),
+                    signature,
+                })
+        })
         .collect();
 
     // Forwarded signers need to sign the relay transaction, and so do required relay signers
@@ -377,7 +386,6 @@ pub(super) async fn run(
             eprintln!(
                 "{}",
                 render_signing_summary(
-                    &execute.execution_message,
                     &authorization_message,
                     &execute.nonce_account,
                     &execute.nonce_authority,
@@ -556,7 +564,7 @@ impl ExecuteAccounts {
         let ExecutorInstruction::Execute(execution_message) =
             ExecutorInstruction::try_from_bytes(&instruction.data)
                 .context("invalid Execute instruction")?;
-        let execution_message = validate_execution_message(execution_message)?;
+        let execution_message = validate_payload_message(execution_message)?;
 
         // Infallible: read_authorization_message sanitized the message, which checks every
         // instruction account index is within the account keys.
