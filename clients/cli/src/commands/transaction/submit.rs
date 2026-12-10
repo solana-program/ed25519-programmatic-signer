@@ -45,8 +45,9 @@ pub(super) struct SubmitCommand {
     /// Signer source for a forwarded signer or a required relay signer: a keypair file, usb://
     /// URL, prompt:// URL, or the ASK keyword (or an address with --sign-only, --dry-run, or a
     /// matching --relay-signature). Repeat for each signer. Each signs the relay transaction
-    /// after a signing summary. The fee payer is always a relay transaction signer. Pass a PDA
-    /// authority that also signs payload instructions here (as a signer or address) so its
+    /// after a signing summary. A local fee payer or durable nonce authority that is also a
+    /// forwarded or required relay signer must also be passed here (by signer or address). Pass a
+    /// PDA authority that also signs payload instructions here (as a signer or address) so its
     /// signature is forwarded. With --sign-only, other forwarded signers that are not passed are
     /// reported as absent.
     #[clap(long, value_parser = keypair_source_parser())]
@@ -248,12 +249,16 @@ pub(super) async fn run(
 
     // Signers passed by address are checked by the run that has their signature.
     let relay_signature_ok = |address: &Address| {
-        has_local_signer(address)
+        relay_signer_args.contains(address)
             || relay_signatures.contains_key(address)
             || command.sign_only
             || command.dry_run
     };
     for address in required_signers {
+        // A local fee payer or durable nonce authority signs as a relay signer only when passed
+        // to --relay-signer (except in --dry-run).
+        let needs_explicit_relay_signer =
+            !command.dry_run && has_local_signer(address) && !relay_signer_args.contains(address);
         ensure!(
             !execute.is_pda_authority(address) || authority_signatures.contains_key(address),
             "missing signature for authority {address}, authorities sign with `transaction sign`{}",
@@ -267,6 +272,12 @@ pub(super) async fn run(
         match execute.relay_role(address) {
             RelayRole::RequiredRelay if !authority_signatures.contains_key(address) => {
                 ensure!(
+                    !needs_explicit_relay_signer,
+                    "{address} is a required relay signer on the execution message and is also a \
+                     local fee payer or durable nonce authority. Pass it explicitly with \
+                     --relay-signer, or approve with --signature"
+                );
+                ensure!(
                     relay_signature_ok(address),
                     "{address} is a required relay signer and must sign the relay transaction or \
                      the execution message. Pass it with --relay-signer, --relay-signature, or \
@@ -274,6 +285,12 @@ pub(super) async fn run(
                 );
             }
             RelayRole::Forwarded => {
+                ensure!(
+                    !needs_explicit_relay_signer,
+                    "{address} is a forwarded signer on the execution message and is also a local \
+                     fee payer or durable nonce authority. Pass it explicitly with --relay-signer \
+                     if you intend to forward its signature into the execution message"
+                );
                 ensure!(
                     relay_signature_ok(address),
                     "{address} is a forwarded signer and must sign the relay transaction; pass it \
