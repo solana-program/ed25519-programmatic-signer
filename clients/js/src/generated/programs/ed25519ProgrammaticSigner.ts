@@ -59,7 +59,7 @@ import {
 import { findProgrammaticSignerPda } from '../pdas';
 
 export const ED25519_PROGRAMMATIC_SIGNER_PROGRAM_ADDRESS =
-    'EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN' as Address<'EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN'>;
+    'Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm' as Address<'Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm'>;
 
 export enum Ed25519ProgrammaticSignerAccount {
     Nonce,
@@ -112,7 +112,7 @@ export function identifyEd25519ProgrammaticSignerInstruction(
 }
 
 export type ParsedEd25519ProgrammaticSignerInstruction<
-    TProgram extends string = 'EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN',
+    TProgram extends string = 'Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm',
 > =
     | ({
           instructionType: Ed25519ProgrammaticSignerInstruction.InitializeNonce;
