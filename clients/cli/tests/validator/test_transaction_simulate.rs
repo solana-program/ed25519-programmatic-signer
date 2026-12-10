@@ -185,6 +185,53 @@ pub async fn simulates_promoted_and_forwarded_signers(env: &TestEnv) {
     ]);
     let show: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
     assert_eq!(show["nonce"], test.nonce.to_string());
+
+    // Passing `--fee-payer` as an address-only pubkey works without a local keypair.
+    let distinct_fee_payer = Address::new_unique();
+    fund(env, &[distinct_fee_payer]).await;
+    let address_only_fee_payer = distinct_fee_payer.to_string();
+    let address_only = simulate(
+        env,
+        &test,
+        &execution_message,
+        &[
+            "--signing-pubkey",
+            &for_authority,
+            "--fee-payer",
+            &address_only_fee_payer,
+            "--verbose",
+        ],
+    );
+    let address_only_stderr = String::from_utf8_lossy(&address_only.stderr);
+    assert!(address_only.status.success(), "{address_only_stderr}");
+    let verbose = address_only_stderr
+        .strip_prefix("Simulation result:\n")
+        .unwrap_or_else(|| panic!("{address_only_stderr}"));
+    let verbose: serde_json::Value = serde_json::from_str(verbose).unwrap();
+    let accounts = verbose["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["address"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert!(
+        accounts.contains(address_only_fee_payer.as_str()),
+        "expected verbose accounts to include address-only fee payer {address_only_fee_payer}: \
+         {accounts:?}"
+    );
+    assert!(!accounts.contains(env.payer_address.as_str()));
+    let address_only_value: serde_json::Value =
+        serde_json::from_slice(&address_only.stdout).unwrap();
+    let mut address_only_changes = address_only_value["solBalanceChanges"]
+        .as_array()
+        .unwrap()
+        .clone();
+    address_only_changes.sort_by_key(|change| change["address"].as_str().unwrap().to_owned());
+    assert_eq!(address_only_changes, expected);
+    assert_eq!(
+        address_only_value["tokenBalanceChanges"],
+        serde_json::json!([])
+    );
 }
 
 pub async fn prints_verbose_simulation_result(env: &TestEnv) {
@@ -258,7 +305,7 @@ pub async fn prints_verbose_simulation_result(env: &TestEnv) {
     );
     assert_eq!(
         accounts[&test.nonce_account]["owner"],
-        spl_nonce_interface::id().to_string()
+        spl_ed25519_programmatic_signer_interface::id().to_string()
     );
 }
 
@@ -594,19 +641,17 @@ pub async fn simulates_at_relay_cpi_depth(env: &TestEnv) {
             log.contains(" invoke [").then_some(log)
         })
         .collect::<Vec<_>>();
-    // The relay transaction's Submit invokes Execute, which advances the nonce and then runs the
-    // execution message, so its instructions run at the same depth as in a real submission.
+    // The relay transaction's Execute advances the nonce in place and invokes payload instructions
+    // via CPI, so they run at the exact same depth as in a real submission.
     assert_eq!(
         invocations,
         [
-            format!("Program {} invoke [1]", spl_ed25519_signer_client::id()),
+            format!(
+                "Program {} invoke [1]",
+                spl_ed25519_programmatic_signer_interface::id()
+            ),
             format!(
                 "Program {} invoke [2]",
-                spl_message_executor_interface::id()
-            ),
-            format!("Program {} invoke [3]", spl_nonce_interface::id()),
-            format!(
-                "Program {} invoke [3]",
                 solana_system_interface::program::id()
             ),
         ]

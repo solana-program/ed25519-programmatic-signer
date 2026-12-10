@@ -274,12 +274,8 @@ impl<Sig> Instruction<Sig> {
 ///
 /// Permits only nonce management instructions and blocks everything else (including empty data,
 /// nested `Execute`, nested `ConsumeNonce`, and unknown discriminators).
-#[cfg(any(feature = "program", test))]
-pub(crate) fn is_allowed_self_instruction<Sig>(data: &[u8]) -> bool
-where
-    Sig: for<'de> SchemaRead<'de, DefaultConfig, Dst = Sig>,
-{
-    match Instruction::<Sig>::try_from_bytes(data) {
+pub fn is_allowed_self_instruction(data: &[u8]) -> bool {
+    match Instruction::<()>::try_from_bytes(data) {
         Ok(
             Instruction::InitializeNonce
             | Instruction::WithdrawNonce { .. }
@@ -522,15 +518,15 @@ mod tests {
         allowed: bool,
     ) {
         let mut bytes = wincode::serialize(&instruction).unwrap();
-        assert_eq!(is_allowed_self_instruction::<u8>(&bytes), allowed);
+        assert_eq!(is_allowed_self_instruction(&bytes), allowed);
 
         bytes.push(0);
-        assert!(!is_allowed_self_instruction::<u8>(&bytes));
+        assert!(!is_allowed_self_instruction(&bytes));
     }
 
     #[test_case(&[]; "empty")]
     #[test_case(&[5]; "unknown")]
     fn self_instruction_filter_rejects_invalid_bytes(data: &[u8]) {
-        assert!(!is_allowed_self_instruction::<u8>(data));
+        assert!(!is_allowed_self_instruction(data));
     }
 }

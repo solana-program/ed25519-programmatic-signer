@@ -24,7 +24,7 @@ enum TransactionSubcommand {
     /// Wrap an execution message in an authorization message and sign it offline, returning
     /// signatures and the authorization message.
     Sign(sign::SignCommand),
-    /// Simulate an execution message through Submit and the executor, without authority
+    /// Simulate a v1 message through the programmatic signer program, without authority
     /// signatures.
     Simulate(simulate::SimulateCommand),
     /// Collect signatures for an authorization message, then submit it in a relay transaction.

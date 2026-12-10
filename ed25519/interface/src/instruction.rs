@@ -1,7 +1,7 @@
 #[cfg(feature = "codama")]
 use codama_macros::codama;
 use solana_signature::Signature;
-pub use spl_programmatic_signer_core::instruction::AccountIndex;
+pub use spl_programmatic_signer_core::instruction::{AccountIndex, is_allowed_self_instruction};
 
 /// Ed25519 message signature from an authority in [`Instruction::Execute`].
 #[cfg_attr(
