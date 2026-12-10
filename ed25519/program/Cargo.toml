@@ -12,7 +12,7 @@ edition = { workspace = true }
 crate-type = ["cdylib"]
 
 [package.metadata.solana]
-program-id = "EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN"
+program-id = "Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm"
 
 [lints]
 workspace = true

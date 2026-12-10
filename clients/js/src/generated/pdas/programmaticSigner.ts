@@ -25,7 +25,7 @@ export async function findProgrammaticSignerPda(
 ): Promise<ProgramDerivedAddress> {
     const {
         programAddress:
-            programAddressInput = 'EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN' as Address<'EdSigVfK1DkeMrjFNDMjwfQaJPhPTtX7jW8uPv3oKEgN'>,
+            programAddressInput = 'Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm' as Address<'Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm'>,
     } = config;
     const programAddress = typeof programAddressInput === 'string' ? programAddressInput : programAddressInput.address;
     return await getProgramDerivedAddress({
