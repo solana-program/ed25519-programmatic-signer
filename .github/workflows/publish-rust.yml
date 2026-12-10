@@ -6,19 +6,13 @@ on:
       package-path:
         description: Path to directory with package to release
         required: true
-        default: 'nonce/interface'
+        default: 'ed25519/interface'
         type: choice
         options:
           - clients/cli
-          - executor/client
-          - executor/interface
-          - executor/program
-          - nonce/client
-          - nonce/interface
-          - nonce/program
-          - signer/client
-          - signer/interface
-          - signer/program
+          - core
+          - ed25519/interface
+          - ed25519/program
       level:
         description: Level
         required: true
@@ -83,7 +77,7 @@ jobs:
       attestations: write
       artifact-metadata: write
     with:
-      sbpf-program-packages: "executor-program nonce-program signer-program"
+      sbpf-program-packages: "core-tests-mock ed25519-program"
       solana-cli-version: ${{ needs.set_env.outputs.SOLANA_CLI_VERSION }}
       clippy-toolchain: ${{ needs.set_env.outputs.RUST_TOOLCHAIN_NIGHTLY }}
       rustfmt-toolchain: ${{ needs.set_env.outputs.RUST_TOOLCHAIN_NIGHTLY }}
