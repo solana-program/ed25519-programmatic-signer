@@ -10,7 +10,7 @@ members = [
 
 [workspace.package]
 authors = ["Anza Maintainers <maintainers@anza.xyz>"]
-repository = "https://github.com/solana-program/ed25519-programmatic-signer"
+repository = "https://github.com/solana-program/programmatic-signer"
 homepage = "https://anza.xyz/"
 license = "Apache-2.0"
 edition = "2021"

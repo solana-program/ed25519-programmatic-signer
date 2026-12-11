@@ -2,14 +2,14 @@
     "name": "@solana-program/ed25519-programmatic-signer",
     "version": "1.0.0",
     "description": "JavaScript client for the SPL Ed25519 Programmatic Signer program",
-    "homepage": "https://github.com/solana-program/ed25519-programmatic-signer#readme",
+    "homepage": "https://github.com/solana-program/programmatic-signer#readme",
     "bugs": {
-        "url": "https://github.com/solana-program/ed25519-programmatic-signer/issues"
+        "url": "https://github.com/solana-program/programmatic-signer/issues"
     },
     "license": "Apache-2.0",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/solana-program/ed25519-programmatic-signer.git"
+        "url": "git+https://github.com/solana-program/programmatic-signer.git"
     },
     "files": [
         "./dist/src",
