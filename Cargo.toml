@@ -80,7 +80,7 @@ tempfile = "3.27.0"
 tokio = "1.54.1"
 wincode = { version = "0.6.3", default-features = false }
 
-spl-ed25519-programmatic-signer-interface = { version = "0.1.0", path = "ed25519/interface" }
+spl-ed25519-programmatic-signer-interface = { version = "1.0.0", path = "ed25519/interface" }
 spl-programmatic-signer-core = { version = "1.0.0", path = "core" }
 
 # Use Agave's RocksDB fork
