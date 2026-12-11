@@ -1,6 +1,6 @@
 [package]
 name = "spl-programmatic-signer-core"
-version = "0.1.0"
+version = "1.0.0"
 description = "Shared core logic for SPL Programmatic Signer programs"
 authors = { workspace = true }
 repository = { workspace = true }
