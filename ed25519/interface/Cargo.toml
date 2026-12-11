@@ -20,6 +20,9 @@ client = [
 ]
 codama = ["dep:codama-macros", "spl-programmatic-signer-core/codama"]
 
+[package.metadata.release]
+pre-release-hook = ["sh", "-c", '[ "$DRY_RUN" = true ] || make -C "$WORKSPACE_ROOT" generate-idl-workspace']
+
 [package.metadata.solana]
 program-id = "Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm"
 
