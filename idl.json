@@ -6,7 +6,7 @@
     "kind": "programNode",
     "name": "ed25519ProgrammaticSigner",
     "publicKey": "Ed255nx6SsXdu34c2k3tJV8qcitpg2CHbW1bmPNLpsDm",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "accounts": [
       {
         "kind": "accountNode",
